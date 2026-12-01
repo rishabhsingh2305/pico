@@ -12,6 +12,7 @@ import {
   Building2Icon,
   CircleAlertIcon,
   FolderIcon,
+  ImagesIcon,
   LinkIcon,
   ReceiptTextIcon,
   Share2Icon,
@@ -42,6 +43,7 @@ export type OrgWorkspaceContext = {
   canShare: boolean
   canViewShares: boolean
   canViewLinks: boolean
+  canViewMedia: boolean
   canViewAnalytics: boolean
   canManageAnalytics: boolean
   sessionInvalid: () => void
@@ -84,6 +86,7 @@ export function OrgWorkspaceLayout() {
   const canShare = isOwner || roles.includes("share.admin")
   const canViewShares = isOwner || hasFeatureRole(roles, "share")
   const canViewLinks = isOwner || hasFeatureRole(roles, "link")
+  const canViewMedia = isOwner || hasFeatureRole(roles, "media")
   const canViewAnalytics = isOwner || hasFeatureRole(roles, "analytics")
   const canManageAnalytics =
     isOwner ||
@@ -166,6 +169,7 @@ export function OrgWorkspaceLayout() {
     canShare,
     canViewShares,
     canViewLinks,
+    canViewMedia,
     canViewAnalytics,
     canManageAnalytics,
     sessionInvalid,
@@ -174,6 +178,7 @@ export function OrgWorkspaceLayout() {
   const navigation = buildOrgNavigation(
     orgId,
     canViewLinks,
+    canViewMedia,
     canViewAnalytics,
     canViewShares
   )
@@ -226,6 +231,7 @@ export function OrgWorkspaceLayout() {
 function buildOrgNavigation(
   orgId: string,
   canViewLinks: boolean,
+  canViewMedia: boolean,
   canViewAnalytics: boolean,
   canViewShares: boolean
 ): NavigationGroup[] {
@@ -259,11 +265,22 @@ function buildOrgNavigation(
     })
   }
 
+  if (canViewMedia) {
+    workspaceItems.push({
+      to: `/orgs/${orgId}/media`,
+      label: "Media",
+      index: "04",
+      icon: ImagesIcon,
+      isActive: (pathname: string) =>
+        pathname.startsWith(`/orgs/${orgId}/media`),
+    })
+  }
+
   if (canViewAnalytics) {
     workspaceItems.push({
       to: `/orgs/${orgId}/analytics`,
       label: "Analytics",
-      index: "04",
+      index: "05",
       icon: BarChart3Icon,
       isActive: (pathname: string) =>
         pathname.startsWith(`/orgs/${orgId}/analytics`),

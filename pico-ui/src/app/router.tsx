@@ -10,6 +10,7 @@ import { SignUpPage } from "@/features/auth/pages/sign-up-page"
 import { VerifyEmailPage } from "@/features/auth/pages/verify-email-page"
 import { StyleTilePage } from "@/features/design-system/pages/style-tile-page"
 import { LinksPage } from "@/features/links/pages/links-page"
+import { MediaPage } from "@/features/media/pages/media-page"
 import { OrgWorkspaceLayout } from "@/features/orgs/layouts/org-workspace-layout"
 import { OrgExpensesPage } from "@/features/orgs/pages/org-expenses-page"
 import { OrgProjectsPage } from "@/features/orgs/pages/org-projects-page"
@@ -47,6 +48,7 @@ export function AppRouter() {
           <Route path="projects/:projectId" element={<ProjectDetailPage />} />
           <Route path="expenses" element={<OrgExpensesPage />} />
           <Route path="links" element={<LinksPage />} />
+          <Route path="media" element={<MediaPage />} />
           <Route path="analytics" element={<AnalyticsPage />} />
           <Route path="analytics/:sourceId" element={<AnalyticsDetailPage />} />
           <Route path="sharing" element={<SharingPage />} />

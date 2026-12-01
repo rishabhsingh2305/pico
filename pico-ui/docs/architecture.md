@@ -5,7 +5,7 @@
 pico-ui is the browser client for the picoservice Go API. It is a React single
 page application built with Vite. The current features are account signup,
 login, email verification, an API console, organizations with a
-context-sensitive Projects/Expenses/Links/Analytics/Sharing workspace, project
+context-sensitive Projects/Expenses/Links/Media/Analytics/Sharing workspace, project
 debits and credits, organization short links, pixel analytics, and read-only
 public shares.
 
@@ -112,6 +112,24 @@ src/
 │   │   │   └── qr-code-dialog.tsx
 │   │   └── pages/
 │   │       └── links-page.tsx
+│   ├── media/
+│   │   ├── api.ts                   # Media CRUD and upload lifecycle
+│   │   ├── upload.ts                # Direct B2 PUT with progress
+│   │   ├── error-message.ts         # Safe media and storage errors
+│   │   ├── format.ts                # Bytes, dates, and media kind detection
+│   │   ├── types.ts                 # Media, pages, upload targets, inputs
+│   │   ├── validation.ts            # File, extension, tag, expiry validation
+│   │   ├── components/
+│   │   │   ├── delete-media-dialog.tsx
+│   │   │   ├── edit-media-dialog.tsx
+│   │   │   ├── media-card.tsx
+│   │   │   ├── media-filter-form.tsx
+│   │   │   ├── media-grid.tsx
+│   │   │   ├── media-preview-dialog.tsx
+│   │   │   ├── media-thumb.tsx
+│   │   │   └── upload-media-dialog.tsx
+│   │   └── pages/
+│   │       └── media-page.tsx
 │   ├── orgs/
 │   │   ├── api.ts                   # GET/POST/PATCH orgs, GET org detail
 │   │   ├── layouts/
@@ -239,7 +257,7 @@ organization used to render the screen.
 
 `/` redirects signed-in users to `/orgs`, the landing page. Organizations are
 created from a dialog on `/orgs`, not an inline form. Entering an organization
-switches the sidebar to Projects, Expenses, Links, Analytics, and Sharing.
+switches the sidebar to Projects, Expenses, Links, Media, Analytics, and Sharing.
 
 `/api` is the signed-in API console. It shows the configured `VITE_API_BASE_URL`,
 checks `GET /ping` and `GET /ready`, and provides copyable curl examples. It does
@@ -254,10 +272,11 @@ sidebar contains Organizations, API console, and a new-tab link to the public
 API docs. `/` redirects to `/orgs`.
 
 `OrgWorkspaceLayout` wraps `/orgs/:orgId`. It loads the organization once,
-replaces the sidebar with Projects, Expenses, Links, Analytics, and Sharing, and
-provides the organization, roles, and permission flags through `Outlet` context.
+replaces the sidebar with Projects, Expenses, Links, Media, Analytics, and
+Sharing, and provides the organization, roles, and permission flags through
+`Outlet` context.
 It renders its own `AppShell`; organization pages are not nested inside
-`WorkspaceLayout`. Links, Analytics, and Sharing are hidden without the
+`WorkspaceLayout`. Links, Media, Analytics, and Sharing are hidden without the
 corresponding feature role. Child pages do not fetch the organization again.
 
 `PageHeader` provides the shared eyebrow, title, description, and action layout.
@@ -344,6 +363,33 @@ token lacks the matching `link.*` role.
   `analytics.admin` can delete. Owners use the wildcard. New captures appear
   after the next CDN log-ingestion run, not immediately.
 
+## Organization media
+
+`/orgs/:orgId/media` is a card grid of organization files. Media is managed by
+`media.viewer`, `media.editor`, and `media.admin`; owners use the wildcard.
+Media is public to anyone with its URL.
+
+- Cards show an image thumbnail when the content type is an image, a video
+  preview for video files, and a type tile for audio, HTML, code, PDF, and other
+  files. Pending records show an upload-pending state.
+- Tag filters use any-match semantics. The extension is expected to be a tag;
+  clicking a tag on a card toggles the filter.
+- The upload dialog selects one file, derives its extension, collects a name,
+  tags, and permanent/temporary expiry, creates the record, PUTs the file
+  directly to B2 with `XMLHttpRequest` progress, and calls complete.
+- If creation succeeds but the upload fails, the dialog keeps the pending record
+  and retries that record instead of creating a duplicate. Canceling a new
+  upload best-effort deletes the pending record.
+- Replace and retry use the same dialog. Replace keeps the old file live until
+  complete. If the file type changes, the UI updates the extension tag after
+  complete.
+- Preview renders images, video, and audio inline. HTML, JavaScript, PDF, and
+  other files open in a new tab on the media origin; they are never iframed in
+  the app origin.
+- Delete warns that all object versions and the public URL are removed.
+- The page uses 20-item pagination and reloads after create, replace, edit, and
+  delete.
+
 ## Organization and project workspace
 
 `/orgs/:orgId/projects` is the project list tab.
@@ -362,8 +408,8 @@ token lacks the matching `link.*` role.
   without a filter, the new organization is prepended.
 - The filtered empty state is “No organizations match these tags.”
 - The organization sidebar context shows the organization's name, tags, owner
-  badge, and share action. It provides Projects, Expenses, Links, Analytics, and
-  Sharing.
+  badge, and share action. It provides Projects, Expenses, Links, Media, Analytics,
+  and Sharing.
 - The Projects page shows project names, currencies, and tags, with no expense
   information.
 - Each project has a currency selected at creation; it is shown next to the
@@ -618,6 +664,32 @@ Request with either or both fields:
 Success: `200` with the updated organization. At least one field is required.
 Only the owner may update. `tags: []` clears all organization tags.
 
+### `GET /orgs/{orgID}/media?orgId=...&tags=...&limit=20&offset=0`
+
+Returns one page of media as `{items,nextOffset}`. Tags use any-match semantics.
+The list includes pending records; `url` is empty until complete.
+
+### `POST /orgs/{orgID}/media?orgId=...`
+
+Creates `{name,contentType,size,tags,expiresAt?}` and returns `{media,upload}`.
+`upload.headers` are the signed B2 headers; `upload.expiresAt` is checked before
+retrying.
+
+### `POST /orgs/{orgID}/media/{mediaID}/upload?orgId=...`
+
+Starts a retry or replacement from `{contentType,size}` and returns
+`{media,upload}`. The current file stays live until complete.
+
+`POST /orgs/{orgID}/media/{mediaID}/complete?orgId=...` has no body. The UI calls
+it after the direct PUT; a `409` or `502` leaves the dialog open with a retry
+action.
+
+`PATCH /orgs/{orgID}/media/{mediaID}?orgId=...` updates `name`, `tags`, and
+`expiresAt`; `null` clears the expiry. `DELETE` removes the media and its public
+URL. The upload body never passes through `requestJSON`; use
+`src/features/media/upload.ts`, which adds no bearer token and strips
+`content-length` and `host` from the signed headers.
+
 ### `GET /orgs/{orgID}/links?orgId=...&q=...&tags=...&limit=20&offset=0`
 
 Returns one page of organization short links as `{items,nextOffset}`. `q` is an
@@ -840,6 +912,7 @@ Organization errors:
 - `/orgs/:orgId/projects/:projectId` — project expenses
 - `/orgs/:orgId/expenses` — organization-wide expenses
 - `/orgs/:orgId/links` — organization short links
+- `/orgs/:orgId/media` — organization media library
 - `/orgs/:orgId/analytics` — organization analytics sources
 - `/orgs/:orgId/analytics/:sourceId` — pixel capture dashboard
 - `/orgs/:orgId/sharing` — share links and permissions

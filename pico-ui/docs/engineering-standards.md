@@ -53,7 +53,8 @@ app grows.
   commits a pending draft, duplicates are ignored, and removal has an accessible
   label. Keep the committed tags as an array in form state. Use the shared
   `TagInput` and tag limits from `src/lib/tags.ts` for organizations, projects,
-  and expenses.
+  expenses, and media. Media tags are lowercased and include the file extension
+  as a tag.
 - Project and organization tag filters run on the server with any-match
   semantics. Expense tag filters require all tags. Document and test that
   difference.
@@ -75,7 +76,11 @@ app grows.
 
 ## API and errors
 
-- All HTTP goes through `requestJSON` in `src/lib/api-client.ts`.
+- All application HTTP goes through `requestJSON` in `src/lib/api-client.ts`.
+- Presigned media uploads are the exception: use
+  `src/features/media/upload.ts`, which sends the file directly to object
+  storage with `XMLHttpRequest`, reports progress, adds no bearer token, and
+  strips `content-length` and `host` from the signed headers.
 - Feature `api.ts` modules define request functions; components call those
   functions.
 - Parse JSON and throw `ApiError` with the HTTP status and a safe message.

@@ -12,15 +12,16 @@
 - The backend is the Go service in `../picoservice`.
 - Current scope is signup, login, email verification, an API console,
   organization list/create, a context-sensitive organization workspace with
-  Projects, Expenses, Links, Analytics, and Sharing, project debits and credits,
-  organization short links, and pixel analytics.
+  Projects, Expenses, Links, Media, Analytics, and Sharing, project debits and
+  credits, organization short links, media uploads, and pixel analytics.
   An organization shows project names, currencies, and tags; opening a project
   shows that project's debits and credits. Projects are created in a dialog from
   the Projects page, own the currency used by their expenses, and own tags used
   to filter the project list. Organizations also carry tags, shown on their
   cards, editable by owners, and filterable with any-match semantics.
 - `/orgs/:orgId` redirects to `/orgs/:orgId/projects`. The organization shell
-  changes the sidebar to Projects, Expenses, Links, Analytics, and Sharing.
+  changes the sidebar to Projects, Expenses, Links, Media, Analytics, and
+  Sharing.
   `/orgs/:orgId/dashboard` redirects to the organization-wide Expenses page.
   Expenses shows one ledger across all projects with project/tag/date filters,
   currency-grouped totals, and pagination. Monetary totals are never summed
@@ -59,6 +60,16 @@
   QR codes are rendered client-side from `shortUrl`. The table shows a 30-day
   click count from `GET /orgs/{orgID}/analytics/links`, fetched once for the
   visible page; missing links render as zero.
+- Organization media lives at `/orgs/:orgId/media` and is managed by
+  `media.viewer`, `media.editor`, and `media.admin` (owners use the wildcard).
+  The page is a card grid with image thumbnails, type tiles for other files,
+  any-match tag filtering, 20-item pagination, preview, metadata editing,
+  replace, and delete. Create/replace/retry use a dialog with direct B2 upload
+  progress via `XMLHttpRequest`; bytes never pass through the API. The presigned
+  URL carries its own authorization, so the upload helper must not add a bearer
+  token. The extension is included as a tag; replacing a file with a different
+  type prompts a tag update. HTML/script previews open on the media origin in a
+  new tab, never in an iframe. Media is public to anyone with its URL.
 - Organization pixels live at `/orgs/:orgId/analytics`; opening one shows the
   capture dashboard. Sources are managed by `analytics.viewer`,
   `analytics.editor`, and `analytics.admin` (owners use the wildcard). The list

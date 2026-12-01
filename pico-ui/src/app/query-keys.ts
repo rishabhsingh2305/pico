@@ -20,6 +20,9 @@ const orgExpensesRoot = (userId: string, orgId: string) =>
 const analyticsRoot = (userId: string, orgId: string) =>
   ["analytics", userId, orgId] as const
 
+const mediaRoot = (userId: string, orgId: string) =>
+  ["media", userId, orgId] as const
+
 function expenseFilterKey(filters: ExpenseFilters) {
   return [filters.tags, filters.from ?? null, filters.to ?? null] as const
 }
@@ -142,6 +145,9 @@ export const queryKeys = {
       from,
       to,
     ] as const,
+  mediaRoot,
+  media: (userId: string, orgId: string, tags: string[], offset: number) =>
+    [...mediaRoot(userId, orgId), "page", [...tags].sort(), offset] as const,
   shareStatus: (
     orgId: string,
     resourceType: "org" | "project" | "expense",

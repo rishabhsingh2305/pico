@@ -5,16 +5,22 @@ Tailwind CSS 4, shadcn/ui, React Router, and TanStack Query.
 
 Current scope: signup, login, email verification, an API console, organization
 list/create, a context-sensitive organization workspace, project expenses,
-organization-wide expenses, short links, pixel analytics, share-link management,
-and read-only public share pages.
+organization-wide expenses, short links, media uploads and management, pixel
+analytics, share-link management, and read-only public share pages.
 Organizations carry tags and can be filtered by any matching tag. Entering an
-organization changes the sidebar to Projects, Expenses, Links, Analytics, and
-Sharing. The
+organization changes the sidebar to Projects, Expenses, Links, Media, Analytics,
+and Sharing. The
 Expenses page lists every expense across the organization with project, tag, and
 date filters plus currency-grouped totals. Projects carry tags and can be
 filtered by any matching tag. Opening a project shows its debits and credits,
 with tag/date filters, a server-computed net total, and 20-item pagination.
 Organizations are created in a modal from the Organizations page.
+
+The Media page is a card grid backed by presigned Backblaze B2 uploads. It
+supports image thumbnails, type tiles for other files, tag filtering, upload and
+replace dialogs with progress, preview, metadata editing, and delete. HTML and
+script files open on the media origin in a new tab; they are never iframed in
+the app. Media is public to anyone with its URL.
 
 The UI uses an editorial “paper and ink” design system: warm parchment surfaces,
 vermilion and moss data accents, acid-lime navigation, Bricolage Grotesque

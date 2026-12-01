@@ -1175,6 +1175,271 @@ export const API_SECTIONS: ApiSection[] = [
     ],
   },
   {
+    id: "media",
+    title: "Media",
+    description:
+      "Media bytes live in a private Backblaze B2 bucket and are served through Bunny CDN. The API stores metadata and issues presigned upload URLs; files never pass through the API. Management requires media.* roles.",
+    endpoints: [
+      {
+        id: "media-create",
+        method: "POST",
+        path: "/orgs/{orgID}/media?orgId=...",
+        title: "Create media and get an upload URL",
+        summary:
+          "Creates a pending media record and returns a presigned PUT. Requires media.create.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        requestBody: `{
+  "name": "launch.mp4",
+  "contentType": "video/mp4",
+  "size": 10485760,
+  "expiresAt": "2026-12-31T23:59:59Z",
+  "tags": ["mp4", "video", "marketing"]
+}`,
+        response: {
+          status: 201,
+          description:
+            "Pending media plus a presigned PUT. PUT the raw file to upload.url with the returned headers, then call complete.",
+          body: `{
+  "media": {
+    "id": "...",
+    "orgId": "...",
+    "userId": "...",
+    "name": "launch.mp4",
+    "contentType": "video/mp4",
+    "size": 10485760,
+    "status": "pending",
+    "expiresAt": "2026-12-31T23:59:59Z",
+    "permanent": false,
+    "tags": ["marketing", "mp4", "video"],
+    "url": "",
+    "createdAt": "...",
+    "updatedAt": "..."
+  },
+  "upload": {
+    "url": "https://s3...backblazeb2.com/...",
+    "method": "PUT",
+    "headers": {
+      "Content-Type": "video/mp4",
+      "Content-Length": "10485760"
+    },
+    "expiresAt": "..."
+  }
+}`,
+        },
+        errors: [
+          "400 — invalid name, content type, size, tags, or expiry",
+          "403 — missing media.create",
+        ],
+        notes: [
+          "Tags are lowercase, non-empty, and capped at 20 items of 32 bytes. Include the file extension as one tag.",
+          "expiresAt omitted or null means permanent. Maximum upload size is 1 GiB.",
+          "Content-Type and Content-Length are signed; B2 rejects a body that differs.",
+        ],
+      },
+      {
+        id: "media-list",
+        method: "GET",
+        path: "/orgs/{orgID}/media?orgId=...&tags=...&limit=20&offset=0",
+        title: "List media",
+        summary:
+          "Lists one page of media. Tags use any-match semantics. Requires media.list.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [
+          orgIdParam,
+          {
+            name: "tags",
+            required: false,
+            description: "Comma-separated tags; any tag may match.",
+          },
+          limitParam,
+          offsetParam,
+        ],
+        response: {
+          status: 200,
+          description:
+            "One page of media. url is empty until the upload completes. nextOffset is null on the last page.",
+          body: `{\n  "items": [],\n  "nextOffset": 20\n}`,
+        },
+        errors: [
+          "400 — invalid pagination or tags",
+          "403 — missing media.list",
+        ],
+      },
+      {
+        id: "media-get",
+        method: "GET",
+        path: "/orgs/{orgID}/media/{mediaID}?orgId=...",
+        title: "Get media",
+        summary: "Returns one media record. Requires media.get.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+          {
+            name: "mediaID",
+            required: true,
+            description: "Media MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        response: {
+          status: 200,
+          description:
+            "The media record. url is the public Bunny CDN URL when status is ready.",
+        },
+        errors: ["403 — missing media.get", "404 — media not found"],
+      },
+      {
+        id: "media-upload",
+        method: "POST",
+        path: "/orgs/{orgID}/media/{mediaID}/upload?orgId=...",
+        title: "Retry or replace a media upload",
+        summary:
+          "Issues a new presigned PUT. On pending media it retries the initial upload; on ready media it starts a replacement. The old file stays live until complete. Requires media.upload.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+          {
+            name: "mediaID",
+            required: true,
+            description: "Media MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        requestBody: `{\n  "contentType": "video/mp4",\n  "size": 20971520\n}`,
+        response: {
+          status: 200,
+          description:
+            "The media record and a new presigned PUT. The object key and public URL stay the same.",
+        },
+        errors: [
+          "400 — invalid content type or size",
+          "403 — missing media.upload",
+          "404 — media not found",
+        ],
+      },
+      {
+        id: "media-complete",
+        method: "POST",
+        path: "/orgs/{orgID}/media/{mediaID}/complete?orgId=...",
+        title: "Complete a media upload",
+        summary:
+          "HEADs the object, verifies size and modification time, and publishes it. Requires media.complete.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+          {
+            name: "mediaID",
+            required: true,
+            description: "Media MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        response: {
+          status: 200,
+          description:
+            "Ready media with status ready and the public url. Complete is idempotent.",
+        },
+        errors: [
+          "400 — uploaded size does not match",
+          "403 — missing media.complete",
+          "404 — media not found",
+          "409 — object missing or older than the upload intent",
+          "502 — B2 unavailable",
+        ],
+      },
+      {
+        id: "media-update",
+        method: "PATCH",
+        path: "/orgs/{orgID}/media/{mediaID}?orgId=...",
+        title: "Update media metadata",
+        summary:
+          "Updates name, tags, or expiry. Requires media.update. expiresAt null makes the file permanent.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+          {
+            name: "mediaID",
+            required: true,
+            description: "Media MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        requestBody: `{\n  "name": "New name",\n  "tags": ["mp4", "archive"],\n  "expiresAt": null\n}`,
+        response: {
+          status: 200,
+          description: "Updated media.",
+        },
+        errors: [
+          "400 — missing fields, empty tags, or a past expiry",
+          "403 — missing media.update",
+          "404 — media not found",
+        ],
+      },
+      {
+        id: "media-delete",
+        method: "DELETE",
+        path: "/orgs/{orgID}/media/{mediaID}?orgId=...",
+        title: "Delete media",
+        summary:
+          "Hides the record, deletes every B2 object version, purges the Bunny URL, and hard-deletes the record. Failed cleanup is retried by the scheduled job. Requires media.delete.",
+        access: "Org role",
+        pathParams: [
+          {
+            name: "orgID",
+            required: true,
+            description: "Organization MongoDB ObjectID.",
+          },
+          {
+            name: "mediaID",
+            required: true,
+            description: "Media MongoDB ObjectID.",
+          },
+        ],
+        queryParams: [orgIdParam],
+        response: {
+          status: 204,
+          description: "Media deleted; empty body.",
+        },
+        errors: ["403 — missing media.delete", "404 — media not found"],
+        notes: [
+          "Media is served publicly from Bunny; anyone with the URL can read it.",
+          "The cleanup job runs every 15 minutes and also deletes expired media.",
+        ],
+      },
+    ],
+  },
+  {
     id: "analytics",
     title: "Analytics",
     description:
