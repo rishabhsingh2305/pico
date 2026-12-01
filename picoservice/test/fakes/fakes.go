@@ -22,6 +22,7 @@ type Services struct {
 	Projects         *ProjectService
 	Expenses         *ExpenseService
 	Links            *LinkService
+	Media            *MediaService
 	LinkAnalytics    *LinkAnalyticsService
 	AnalyticsSources *AnalyticsSourceService
 	AnalyticsStats   *AnalyticsStatsService
@@ -39,6 +40,7 @@ func NewServices() Services {
 		Projects:         &ProjectService{},
 		Expenses:         &ExpenseService{},
 		Links:            &LinkService{},
+		Media:            &MediaService{},
 		LinkAnalytics:    &LinkAnalyticsService{},
 		AnalyticsSources: &AnalyticsSourceService{},
 		AnalyticsStats:   &AnalyticsStatsService{},
@@ -62,6 +64,7 @@ func (s Services) Deps(logger *slog.Logger, pinger controllers.Pinger) routes.De
 		Projects:         s.Projects,
 		Expenses:         s.Expenses,
 		Links:            s.Links,
+		Media:            s.Media,
 		LinkAnalytics:    s.LinkAnalytics,
 		AnalyticsSources: s.AnalyticsSources,
 		AnalyticsStats:   s.AnalyticsStats,

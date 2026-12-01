@@ -3,7 +3,8 @@
 # example "expense.editor".
 #
 # Rules validated at startup:
-#   - only the org, member, project, expense, link, and share features are allowed
+#   - only the org, member, project, expense, link, analytics, media, and share
+#     features are allowed
 #   - viewer is required; editor and admin are optional
 #   - viewer permissions must be a subset of editor and admin
 #   - editor permissions must be a subset of admin
@@ -33,6 +34,11 @@ features:
     viewer: [analytics.list, analytics.get, analytics.stats, analytics.bulk_stats]
     editor: [analytics.list, analytics.get, analytics.stats, analytics.bulk_stats, analytics.create, analytics.update]
     admin: [analytics.list, analytics.get, analytics.stats, analytics.bulk_stats, analytics.create, analytics.update, analytics.delete]
+
+  media:
+    viewer: [media.list, media.get]
+    editor: [media.list, media.get, media.create, media.upload, media.complete, media.update]
+    admin: [media.list, media.get, media.create, media.upload, media.complete, media.update, media.delete]
 
   project:
     viewer: [projects.list, projects.get]

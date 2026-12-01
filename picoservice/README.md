@@ -1,19 +1,20 @@
 # picoservice
 
 A small Go REST API running as an AWS Lambda function behind a public Lambda
-Function URL, plus a scheduled Lambda that aggregates link clicks and pixel
-captures from Bunny CDN logs. Routing is handled by
+Function URL, plus scheduled Lambdas that aggregate link clicks and pixel
+captures from Bunny CDN logs and clean up expired media. Routing is handled by
 [chi](https://github.com/go-chi/chi), with a small adapter that translates
 Function URL events into standard `net/http` requests. MongoDB Atlas stores
 users, organizations, memberships, projects, expenses, short links, analytics
-sources, hourly link click counts, and hourly pixel capture counts.
+sources, hourly analytics counts, and media metadata. Media bytes live in a
+private Backblaze B2 bucket served publicly through Bunny CDN.
 
 ## Endpoints
 
 All request and response bodies are JSON, except the public short-link
 redirect, which returns `302` with no body, and the public pixel, which returns
 `image/gif`. List responses accept `limit` and `offset` query parameters
-(default `20`, maximum `100`). Expense and link lists use
+(default `20`, maximum `100`). Expense, link, analytics, and media lists use
 `{"items":[...],"nextOffset":...}`; expense totals come from
 `GET /expenses/summary`. Read endpoints also support `HEAD`, except the email
 verification action, which is `POST` only.
@@ -229,10 +230,10 @@ Missing, disabled, and deleted aliases return `404 {"error":"link not found"}`.
 `https://link.uppixl.com/s/launch`. If it is unset, the API request origin is
 used, which is convenient for local development.
 
-When `SHORT_BASE_URL` and `BUNNY_API_KEY` are set, successful create, update,
+When `SHORT_BASE_URL` is set, successful create, update,
 disable/enable, and delete requests purge the exact public URL through the
-Bunny.net API. The purge is best-effort: a Bunny failure is logged and the link
-mutation still succeeds. The redirect sends
+Bunny.net API using `BUNNY_API_KEY`. The purge is best-effort: a Bunny failure
+is logged and the link mutation still succeeds. The redirect sends
 `Cache-Control: public, max-age=0, s-maxage=600`: browsers revalidate
 immediately, while Bunny caches the edge response for 10 minutes when it follows
 origin headers. Disable Bunny error caching so a `404` is not cached before a
@@ -246,6 +247,119 @@ link:
   editor: [links.list, links.get, links.stats, links.create, links.update]
   admin: [links.list, links.get, links.stats, links.create, links.update, links.delete]
 ```
+
+### Media
+
+Media objects are organization-owned files stored in a private Backblaze B2
+bucket. The bucket uses its S3-compatible API and is read publicly through a
+Bunny pull zone configured with S3 authentication. The API stores metadata and
+issues presigned upload URLs; file bytes never pass through Lambda.
+
+| Method | Path | Permission | Description |
+| --- | --- | --- | --- |
+| `POST` | `/orgs/{orgID}/media?orgId={orgID}` | `media.create` | Create metadata and issue an upload URL |
+| `GET` | `/orgs/{orgID}/media?orgId={orgID}` | `media.list` | List media; filters: `tags` (any match) |
+| `GET` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.get` | Get one media record |
+| `POST` | `/orgs/{orgID}/media/{mediaID}/upload?orgId={orgID}` | `media.upload` | Retry or replace the upload |
+| `POST` | `/orgs/{orgID}/media/{mediaID}/complete?orgId={orgID}` | `media.complete` | Verify and publish the upload |
+| `PATCH` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.update` | Update `name`, `tags`, or `expiresAt` |
+| `DELETE` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.delete` | Delete the object and record |
+
+Create body:
+
+```json
+{
+  "name": "launch.mp4",
+  "contentType": "video/mp4",
+  "size": 10485760,
+  "expiresAt": "2026-12-31T23:59:59Z",
+  "tags": ["mp4", "video", "marketing"]
+}
+```
+
+Create returns the pending record and an upload target:
+
+```json
+{
+  "media": {"id": "...", "status": "pending", "url": "", "...": "..."},
+  "upload": {
+    "url": "https://s3...backblazeb2.com/...",
+    "method": "PUT",
+    "headers": {
+      "Content-Type": "video/mp4",
+      "Content-Length": "10485760"
+    },
+    "expiresAt": "..."
+  }
+}
+```
+
+The client PUTs the raw file to `upload.url` with exactly those headers, then
+calls `POST .../complete`. Complete HEADs the object, checks the size and
+`LastModified`, and returns the record with `status: "ready"` and the public
+`url`. Complete is idempotent. It returns `409` when the object is missing or
+older than the upload intent, and `400` when the size does not match.
+
+The B2 bucket needs a CORS rule that allows `PUT` and the signed headers returned
+by the upload target (at minimum `content-type`) from the UI origins. The Bunny
+pull zone must use the bucket's S3 host as its origin, enable S3 authentication
+with a read-only application key, and block root path access. The API's B2
+application key needs read, write, list, and delete permissions. Configure a
+Bunny cache TTL and a B2 lifecycle rule that keeps only the last object version.
+If the UI fetches media bytes cross-origin (rather than using `<img>` or
+`<video>` tags), enable CORS on the Bunny pull zone as well.
+
+`POST .../upload` returns a new upload target. For `pending` media it retries
+the initial upload; for `ready` media it starts a replacement. The old file
+stays live until the replacement completes, and the object key and public URL
+stay the same. `Content-Type` and `Content-Length` are signed into the
+presigned URL, so B2 rejects a body or type that differs from the intent.
+
+`expiresAt` is an RFC 3339 timestamp. Omitted or `null` means permanent.
+`PATCH {"expiresAt": null}` makes a temporary file permanent. Expired media are
+deleted by the scheduled cleanup job.
+
+Media tags are lowercase, trimmed, deduplicated, sorted, capped at 20 items and
+32 bytes each, and at least one tag is required. The file extension is expected
+to be one of the tags, for example `["mp4","video","marketing"]`; the server
+does not verify which tag is the extension. `tags=mp4,video` uses any-match
+filtering. When a file is replaced with a different type, update the extension
+tag with `PATCH` after `complete`.
+
+Lists return `{"items":[],"nextOffset":20}`. `url` is empty until the object is
+ready; after complete it is the public Bunny CDN URL. Media is readable by
+anyone with that URL, so treat the URL as the sharing capability. Media URLs are
+opaque and independent; HTML bundles that rely on relative asset paths are not
+supported.
+
+`DELETE` hides the record immediately, deletes every B2 object version, purges
+the exact Bunny URL, and hard-deletes the MongoDB record. If cleanup fails, the
+record stays `deleting` and the scheduled job retries.
+
+The `media` feature governs management:
+
+```yaml
+media:
+  viewer: [media.list, media.get]
+  editor: [media.list, media.get, media.create, media.upload, media.complete, media.update]
+  admin: [media.list, media.get, media.create, media.upload, media.complete, media.update, media.delete]
+```
+
+Media roles are explicit grants; they are not part of the default member role
+map. The owner wildcard covers all media permissions.
+
+The cleanup job runs every 15 minutes. It deletes `ready` media whose
+`expiresAt` has passed, abandoned `pending` uploads older than 24 hours, and
+records left in `deleting` after a failed cleanup. B2 lifecycle rules should
+keep only the last object version so replaced versions do not accumulate.
+
+Upload limits are 1 GiB per file. There is no multipart or resumable upload in
+v1.
+
+pico-ui exposes this API at `/orgs/:orgId/media` as a media library: a card
+grid with image thumbnails, tag filtering, upload/replace dialogs with progress,
+preview, metadata editing, and delete. HTML and script previews open on the
+media origin in a new tab rather than inside the app.
 
 ### Link analytics
 
@@ -557,6 +671,11 @@ analytics_captures_hourly
 expenses
   _id, orgId, userId, projectId, amount, currency, description,
   tags, spentAt, createdAt, updatedAt
+
+media
+  _id, orgId, userId, name, objectKey (unique), contentType, size,
+  status (pending|ready|deleting), expiresAt, uploadStartedAt,
+  pendingSize, tags, createdAt, updatedAt
 ```
 
 `currency` belongs to the project and is copied into expenses when created.
@@ -584,6 +703,7 @@ or membership constraints. The command is idempotent.
 ├── cmd/
 │   ├── analytics/main.go          # One link and pixel analytics pass
 │   ├── indexes/main.go            # Create MongoDB indexes
+│   ├── media-cleanup/main.go      # One media expiry and cleanup pass
 │   └── server/main.go             # Local development HTTP server
 ├── docs/
 │   ├── architecture.md            # Request flow, boundaries, decisions
@@ -603,12 +723,13 @@ or membership constraints. The command is idempotent.
 │   ├── middleware/                # Request ID, logging, recovery, identity checks
 │   ├── routes/                    # chi router, domain subrouters, 404/405
 │   ├── services/                  # Business rules, bcrypt, service inputs
+│   ├── storage/                   # S3-compatible media object storage
 │   └── validation/                # Shared validation errors and pagination
 ├── test/                          # Tests mirroring the internal packages
 ├── events/function-url.json       # Sample event for sam local invoke
 ├── opencode.jsonc                 # Auto-loads docs for OpenCode sessions
 ├── sample.env                     # Local env template; copy to .env
-├── template.yaml                  # API, scheduled analytics Lambda, Function URL
+├── template.yaml                  # API, scheduled analytics and media cleanup Lambdas
 ├── Makefile
 └── samconfig.toml
 ```
@@ -670,12 +791,13 @@ concurrency.
 
 ## Local development
 
-Copy the sample configuration, fill in your Atlas and SMTP values, create the
-indexes, then run the same router in a plain HTTP server:
+Copy the sample configuration, fill in your Atlas, SMTP, B2, and Bunny values,
+create the indexes, then run the same router in a plain HTTP server:
 
 ```bash
 cp sample.env .env   # default, or use dev.env / prod.env
-# Edit the file: MONGODB_URI, JWT_SECRET, SMTP settings, and so on.
+# Edit the file: MONGODB_URI, JWT_SECRET, SMTP, MEDIA_S3_*, MEDIA_CDN_BASE_URL,
+# BUNNY_API_KEY, and so on.
 
 make indexes
 make run
@@ -695,8 +817,8 @@ make ship APP_ENV=prod
 
 `APP_ENV=dev` selects `dev.env` and `dev.deploy.env`; `APP_ENV=prod` selects
 `prod.env` and `prod.deploy.env`. With `APP_ENV` unset, `.env` and `deploy.env`
-are used. The same selector works for `run`, `analytics`, `indexes`,
-`test-integration`, `invoke`, `ship`, and `url`.
+are used. The same selector works for `run`, `analytics`, `media-cleanup`,
+`indexes`, `test-integration`, `invoke`, `ship`, and `url`.
 
 Generate a local JWT secret with `openssl rand -hex 32`.
 
@@ -839,15 +961,16 @@ make deploy
 ```
 
 `make deploy` does not load `.env`. It requires `MONGODB_URI`,
-`MONGODB_DATABASE`, `JWT_SECRET`, `PUBLIC_BASE_URL`, `EMAIL_FROM`, and
-`SMTP_ADDR`. If `BUNNY_PULL_ZONE_ID` is set,
-`BUNNY_API_KEY` and `SHORT_BASE_URL` are required as well. `SMTP_USERNAME` and
-`SMTP_PASSWORD` are optional but must be set together. `CORS_ALLOWED_ORIGINS`
-is optional and defaults to `PUBLIC_BASE_URL`. `SHORT_BASE_URL` and
-`BUNNY_API_KEY` are optional together: set both to enable the custom short-link
-origin and CDN purging, or leave both unset. `BUNNY_PULL_ZONE_ID` is optional and
-enables the scheduled link and pixel analytics Lambda. `MongoDBURI`, `JwtSecret`,
-`SmtpUsername`, `SmtpPassword`, and `BunnyApiKey` are `NoEcho` parameters, so
+`MONGODB_DATABASE`, `JWT_SECRET`, `PUBLIC_BASE_URL`, `EMAIL_FROM`,
+`SMTP_ADDR`, `BUNNY_API_KEY`, `MEDIA_S3_ENDPOINT`, `MEDIA_S3_REGION`,
+`MEDIA_S3_BUCKET`, `MEDIA_S3_KEY_ID`, `MEDIA_S3_APPLICATION_KEY`, and
+`MEDIA_CDN_BASE_URL`. `SMTP_USERNAME` and `SMTP_PASSWORD` are optional but must
+be set together. `CORS_ALLOWED_ORIGINS` is optional and defaults to
+`PUBLIC_BASE_URL`. `SHORT_BASE_URL` is optional; when set it enables the custom
+short-link origin. `BUNNY_PULL_ZONE_ID` is optional and enables the scheduled
+link and pixel analytics Lambda; it also requires `SHORT_BASE_URL`.
+`MongoDBURI`, `JwtSecret`, `SmtpUsername`, `SmtpPassword`, `BunnyApiKey`,
+`MediaS3KeyId`, and `MediaS3ApplicationKey` are `NoEcho` parameters, so
 CloudFormation masks them in stack descriptions. To deploy without the Makefile:
 
 ```bash
@@ -859,6 +982,12 @@ sam deploy --parameter-overrides \
   ShortBaseURL='https://link.uppixl.com' \
   BunnyApiKey='...' \
   BunnyPullZoneId='1234' \
+  MediaS3Endpoint='https://s3.us-west-004.backblazeb2.com' \
+  MediaS3Region='us-west-004' \
+  MediaS3Bucket='pico-media' \
+  MediaS3KeyId='...' \
+  MediaS3ApplicationKey='...' \
+  MediaCDNBaseURL='https://media.example.com' \
   CorsAllowedOrigins='https://example.com' \
   EmailFrom='noreply@example.com' \
   SmtpAddr='smtp.example.com:587' \
@@ -896,7 +1025,9 @@ Application settings stay in `.env` (template: `sample.env`):
 chmod 600 .env
 # MONGODB_URI, MONGODB_DATABASE, JWT_SECRET, PUBLIC_BASE_URL,
 # CORS_ALLOWED_ORIGINS, EMAIL_FROM, SMTP_ADDR, optional SMTP_USERNAME/SMTP_PASSWORD,
-# optional SHORT_BASE_URL/BUNNY_API_KEY/BUNNY_PULL_ZONE_ID
+# BUNNY_API_KEY, MEDIA_S3_ENDPOINT, MEDIA_S3_REGION, MEDIA_S3_BUCKET,
+# MEDIA_S3_KEY_ID, MEDIA_S3_APPLICATION_KEY, MEDIA_CDN_BASE_URL,
+# optional SHORT_BASE_URL/BUNNY_PULL_ZONE_ID
 ```
 
 Then deploy:
@@ -910,8 +1041,8 @@ Or run `./scripts/deploy.sh` directly. The script:
 - requires both env files to exist with mode `600`
 - loads the selected application env file and deploy env file
 - checks the required values
-- requires `SHORT_BASE_URL` and `BUNNY_API_KEY` together when either is set;
-  `BUNNY_PULL_ZONE_ID` also requires both
+- requires `BUNNY_API_KEY` and the `MEDIA_S3_*` / `MEDIA_CDN_BASE_URL` values;
+  `BUNNY_PULL_ZONE_ID` additionally requires `SHORT_BASE_URL`
 - verifies AWS credentials with `aws sts get-caller-identity`
 - uses a dedicated `S3_BUCKET` when configured, creating it if missing unless
   `--no-create-bucket` is passed
@@ -919,7 +1050,8 @@ Or run `./scripts/deploy.sh` directly. The script:
   including empty values, so a deploy cannot silently retain or clear old
   Lambda environment values
 - runs `sam build` and `sam deploy`; when `BUNNY_PULL_ZONE_ID` is set it also
-  deploys the scheduled `AnalyticsFunction`
+  deploys the scheduled `AnalyticsFunction`; `MediaCleanupFunction` is always
+  deployed
 - verifies required Lambda environment keys and the selected database after
   deploying, without printing secret values; this requires
   `lambda:GetFunctionConfiguration`
@@ -976,9 +1108,15 @@ curl -i "$(make url)ready"
 | `MONGODB_DATABASE` | yes | Database name; passed to CloudFormation as the `MongoDBDatabase` parameter |
 | `JWT_SECRET` | yes | Signs email verification and access tokens; at least 32 bytes |
 | `PUBLIC_BASE_URL` | yes | Frontend origin used in verification links and as the default CORS origin |
-| `SHORT_BASE_URL` | no | Public short-link origin, for example `https://link.uppixl.com`; set with `BUNNY_API_KEY` or leave both unset |
-| `BUNNY_API_KEY` | no | Bunny.net API key used to purge cached redirects and read log analytics; set with `SHORT_BASE_URL` or leave both unset |
+| `SHORT_BASE_URL` | no | Public short-link origin, for example `https://link.uppixl.com`; requires `BUNNY_API_KEY` |
+| `BUNNY_API_KEY` | yes | Bunny.net API key used to purge cached short-link and media URLs and read log analytics |
 | `BUNNY_PULL_ZONE_ID` | no | Bunny pull zone ID for the scheduled link and pixel analytics job; empty disables the job |
+| `MEDIA_S3_ENDPOINT` | yes | S3-compatible endpoint for the private media bucket, for example `https://s3.us-west-004.backblazeb2.com` |
+| `MEDIA_S3_REGION` | yes | Media bucket region, for example `us-west-004` |
+| `MEDIA_S3_BUCKET` | yes | Private Backblaze B2 bucket for media objects |
+| `MEDIA_S3_KEY_ID` | yes | Backblaze application key ID for the media bucket |
+| `MEDIA_S3_APPLICATION_KEY` | yes | Backblaze application key for the media bucket |
+| `MEDIA_CDN_BASE_URL` | yes | Public Bunny media origin, for example `https://media.example.com` |
 | `CORS_ALLOWED_ORIGINS` | no | Comma-separated allowed browser origins; defaults to `PUBLIC_BASE_URL`; `*` allows all |
 | `EMAIL_FROM` | yes | Sender address for verification email |
 | `SMTP_ADDR` | yes | SMTP server address, `host:port` |

@@ -88,6 +88,26 @@ func TestBunnyPurgerPurgeFailure(t *testing.T) {
 	}
 }
 
+func TestBunnyPurgerPurgeNotFoundIsSuccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(server.Close)
+
+	purger, err := cdn.NewBunnyPurger(cdn.BunnyConfig{
+		APIKey:   "key",
+		Endpoint: server.URL,
+		Client:   server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("create purger: %v", err)
+	}
+
+	if err := purger.Purge(context.Background(), "https://media.example.com/key"); err != nil {
+		t.Fatalf("expected a 404 purge to be treated as success: %v", err)
+	}
+}
+
 func TestBunnyPurgerRejectsInvalidTarget(t *testing.T) {
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {

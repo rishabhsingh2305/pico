@@ -24,6 +24,10 @@ func main() {
 		runAnalytics(logger)
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("APP_MODE")), "media-cleanup") {
+		runMediaCleanup(logger)
+		return
+	}
 	runAPI(logger)
 }
 
@@ -85,6 +89,50 @@ func runAnalytics(logger *slog.Logger) {
 			"gap_hours", result.GapHours,
 			"clicks", result.Clicks,
 			"captures", result.Captures,
+		)
+		return nil
+	})
+}
+
+func runMediaCleanup(logger *slog.Logger) {
+	cfg, err := app.MediaCleanupConfigFromEnv()
+	if err != nil {
+		logger.Error("load media cleanup config", "error", err)
+		os.Exit(1)
+	}
+
+	db, err := mongodb.OpenFromEnv()
+	if err != nil {
+		logger.Error("open mongodb", "error", err)
+		os.Exit(1)
+	}
+	defer closeDatabase(logger, db)
+
+	job, err := app.NewMediaCleanupJob(db, cfg)
+	if err != nil {
+		logger.Error("build media cleanup job", "error", err)
+		os.Exit(1)
+	}
+
+	lambda.Start(func(ctx context.Context, _ json.RawMessage) error {
+		result, err := job.Run(ctx)
+		if err != nil {
+			logger.Error("media cleanup job failed",
+				"error", err,
+				"expired", result.Expired,
+				"pending", result.Pending,
+				"deleting", result.Deleting,
+				"deleted", result.Deleted,
+				"failed", result.Failed,
+			)
+			return err
+		}
+		logger.Info("media cleanup job completed",
+			"expired", result.Expired,
+			"pending", result.Pending,
+			"deleting", result.Deleting,
+			"deleted", result.Deleted,
+			"failed", result.Failed,
 		)
 		return nil
 	})

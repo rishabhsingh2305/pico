@@ -57,6 +57,11 @@ type LinkService interface {
 	controllers.LinkService
 }
 
+// MediaService is the media behavior required by the router.
+type MediaService interface {
+	controllers.MediaService
+}
+
 // Deps contains the dependencies required to build the application router.
 type Deps struct {
 	Logger           *slog.Logger
@@ -68,6 +73,7 @@ type Deps struct {
 	Projects         ProjectService
 	Expenses         ExpenseService
 	Links            LinkService
+	Media            MediaService
 	LinkAnalytics    controllers.LinkStatsService
 	AnalyticsSources controllers.AnalyticsSourceService
 	AnalyticsStats   controllers.AnalyticsStatsService
@@ -97,6 +103,7 @@ func New(deps Deps) (*chi.Mux, error) {
 	projectController := controllers.NewProjectController(logger, deps.Projects)
 	expenseController := controllers.NewExpenseController(logger, deps.Expenses)
 	linkController := controllers.NewLinkController(logger, deps.Links, deps.ShortBaseURL, deps.LinkPurger)
+	mediaController := controllers.NewMediaController(logger, deps.Media)
 	linkAnalyticsController := controllers.NewLinkAnalyticsController(logger, deps.LinkAnalytics)
 	analyticsController := controllers.NewAnalyticsController(
 		logger,
@@ -129,6 +136,7 @@ func New(deps Deps) (*chi.Mux, error) {
 		membershipController,
 		credentialController,
 		linkController,
+		mediaController,
 		linkAnalyticsController,
 		analyticsController,
 		requireAuth,
@@ -170,6 +178,8 @@ func (d Deps) validate() error {
 		return errors.New("routes: expense service is required")
 	case d.Links == nil:
 		return errors.New("routes: link service is required")
+	case d.Media == nil:
+		return errors.New("routes: media service is required")
 	case d.LinkAnalytics == nil:
 		return errors.New("routes: link analytics service is required")
 	case d.AnalyticsSources == nil:

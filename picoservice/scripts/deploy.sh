@@ -108,14 +108,11 @@ require_var() {
   fi
 }
 
-for name in MONGODB_URI MONGODB_DATABASE JWT_SECRET PUBLIC_BASE_URL EMAIL_FROM SMTP_ADDR; do
+for name in MONGODB_URI MONGODB_DATABASE JWT_SECRET PUBLIC_BASE_URL EMAIL_FROM SMTP_ADDR \
+  MEDIA_S3_ENDPOINT MEDIA_S3_REGION MEDIA_S3_BUCKET MEDIA_S3_KEY_ID \
+  MEDIA_S3_APPLICATION_KEY MEDIA_CDN_BASE_URL BUNNY_API_KEY; do
   require_var "$name" "$APP_ENV_FILE"
 done
-
-if [[ -n "${SHORT_BASE_URL:-}" || -n "${BUNNY_API_KEY:-}" ]]; then
-  require_var SHORT_BASE_URL "$APP_ENV_FILE"
-  require_var BUNNY_API_KEY "$APP_ENV_FILE"
-fi
 
 if [[ -n "${BUNNY_PULL_ZONE_ID:-}" ]]; then
   require_var BUNNY_API_KEY "$APP_ENV_FILE"
@@ -289,6 +286,12 @@ deploy_args=(
   "ShortBaseURL=${SHORT_BASE_URL:-}"
   "BunnyApiKey=${BUNNY_API_KEY:-}"
   "BunnyPullZoneId=${BUNNY_PULL_ZONE_ID:-}"
+  "MediaS3Endpoint=$MEDIA_S3_ENDPOINT"
+  "MediaS3Region=$MEDIA_S3_REGION"
+  "MediaS3Bucket=$MEDIA_S3_BUCKET"
+  "MediaS3KeyId=$MEDIA_S3_KEY_ID"
+  "MediaS3ApplicationKey=$MEDIA_S3_APPLICATION_KEY"
+  "MediaCDNBaseURL=$MEDIA_CDN_BASE_URL"
 )
 
 if [[ -n "${S3_BUCKET:-}" ]]; then
@@ -320,6 +323,18 @@ if [[ -n "${SHORT_BASE_URL:-}" ]]; then
   verify_lambda_env_present "$API_FUNCTION_ARN" "SHORT_BASE_URL"
   verify_lambda_env_present "$API_FUNCTION_ARN" "BUNNY_API_KEY"
 fi
+verify_lambda_env_present "$API_FUNCTION_ARN" "MEDIA_S3_BUCKET"
+verify_lambda_env_present "$API_FUNCTION_ARN" "MEDIA_CDN_BASE_URL"
+verify_lambda_env_present "$API_FUNCTION_ARN" "BUNNY_API_KEY"
+
+MEDIA_FUNCTION_ARN="$(stack_output MediaCleanupFunction)"
+if [[ -z "$MEDIA_FUNCTION_ARN" || "$MEDIA_FUNCTION_ARN" == "None" ]]; then
+  echo "MediaCleanupFunction output is missing from stack $STACK_NAME." >&2
+  exit 1
+fi
+verify_lambda_env "$MEDIA_FUNCTION_ARN" "MONGODB_DATABASE" "$MONGODB_DATABASE"
+verify_lambda_env "$MEDIA_FUNCTION_ARN" "MEDIA_S3_BUCKET" "$MEDIA_S3_BUCKET"
+verify_lambda_env "$MEDIA_FUNCTION_ARN" "MEDIA_CDN_BASE_URL" "$MEDIA_CDN_BASE_URL"
 
 if [[ -n "${BUNNY_PULL_ZONE_ID:-}" ]]; then
   ANALYTICS_FUNCTION_ARN="$(stack_output AnalyticsFunction)"

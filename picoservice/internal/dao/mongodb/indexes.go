@@ -7,6 +7,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"picoservice/internal/entities"
 )
 
 // EnsureIndexes creates the indexes required for correctness and pagination.
@@ -183,6 +185,48 @@ func (c *Client) EnsureIndexes(ctx context.Context) error {
 				{
 					Keys:    bson.D{{Key: "orgId", Value: 1}, {Key: "tags", Value: 1}},
 					Options: options.Index().SetName("expenses_org_tags"),
+				},
+			},
+		},
+		{
+			collection: mediaCollection,
+			models: []mongo.IndexModel{
+				{
+					Keys:    bson.D{{Key: "objectKey", Value: 1}},
+					Options: options.Index().SetName("media_object_key_unique").SetUnique(true),
+				},
+				{
+					Keys:    bson.D{{Key: "orgId", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}},
+					Options: options.Index().SetName("media_org_created"),
+				},
+				{
+					Keys:    bson.D{{Key: "orgId", Value: 1}, {Key: "tags", Value: 1}},
+					Options: options.Index().SetName("media_org_tags"),
+				},
+				{
+					Keys: bson.D{{Key: "expiresAt", Value: 1}, {Key: "_id", Value: 1}},
+					Options: options.Index().
+						SetName("media_ready_expiry").
+						SetPartialFilterExpression(bson.M{
+							"status":    string(entities.MediaStatusReady),
+							"expiresAt": bson.M{"$exists": true},
+						}),
+				},
+				{
+					Keys: bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}},
+					Options: options.Index().
+						SetName("media_pending_created").
+						SetPartialFilterExpression(bson.M{
+							"status": string(entities.MediaStatusPending),
+						}),
+				},
+				{
+					Keys: bson.D{{Key: "_id", Value: 1}},
+					Options: options.Index().
+						SetName("media_deleting").
+						SetPartialFilterExpression(bson.M{
+							"status": string(entities.MediaStatusDeleting),
+						}),
 				},
 			},
 		},

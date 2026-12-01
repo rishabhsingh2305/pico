@@ -83,7 +83,7 @@ func (p *BunnyPurger) Purge(ctx context.Context, target string) error {
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
 
-	if response.StatusCode != http.StatusOK {
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNotFound {
 		return fmt.Errorf("cdn: purge returned status %d", response.StatusCode)
 	}
 	return nil

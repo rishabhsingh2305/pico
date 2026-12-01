@@ -4,13 +4,15 @@
 
 picoservice is a Go AWS Lambda API exposed through a public Lambda Function URL.
 There is no API Gateway. The same chi router is used by the Lambda handler and
-by the local development server. A second scheduled Lambda processes Bunny CDN
-logs for link click and pixel capture analytics. MongoDB Atlas stores users,
-organizations, memberships, projects, expenses, short links, analytics sources,
-and aggregated hourly counts. Expenses are debit or credit entries; amounts
-stay positive and the type carries the direction. Short links redirect publicly;
-their management is organization scoped. Analytics pixels return a 1x1 GIF and
-are counted from edge logs.
+by the local development server. Scheduled Lambdas process Bunny CDN logs for
+link click and pixel capture analytics and delete expired media. MongoDB Atlas
+stores users, organizations, memberships, projects, expenses, short links,
+analytics sources, aggregated hourly counts, and media metadata. Media bytes
+live in a private S3-compatible Backblaze B2 bucket and are served publicly
+through Bunny CDN with S3 origin authentication. Expenses are debit or credit
+entries; amounts stay positive and the type carries the direction. Short links
+redirect publicly; their management is organization scoped. Analytics pixels
+return a 1x1 GIF and are counted from edge logs.
 
 ```text
 client
@@ -21,26 +23,35 @@ client
   -> internal/middleware (request ID, logging, recovery, auth and org access)
   -> internal/controllers
   -> internal/services
-  -> internal/dao interfaces
+  -> internal/dao interfaces          -> internal/storage (B2 S3 API)
   -> internal/dao/mongodb stores
   -> JSON response
+
+media upload
+  client
+    -> POST /orgs/{orgID}/media (metadata + presigned PUT)
+    -> Backblaze B2 (direct PUT)
+    -> POST .../complete (HEAD verify)
+    -> Bunny CDN (public read)
 ```
 
 ## Packages and responsibilities
 
 | Package | Responsibility | May import |
 | --- | --- | --- |
-| `main` | Lambda entrypoint; dispatches API and analytics jobs from `APP_MODE` | `internal/app`, `internal/lambdahttp`, `internal/dao/mongodb` |
+| `main` | Lambda entrypoint; dispatches API, analytics, and media cleanup jobs from `APP_MODE` | `internal/app`, `internal/lambdahttp`, `internal/dao/mongodb` |
 | `cmd/server` | Local HTTP server and graceful shutdown | `internal/app`, `internal/dao/mongodb` |
 | `cmd/indexes` | Create MongoDB indexes | `internal/dao/mongodb` |
 | `cmd/analytics` | Run one link and pixel analytics ingestion pass locally or from cron | `internal/app`, `internal/dao/mongodb` |
-| `internal/app` | Composition root: DAO implementations, services, policy, CDN purger, routes, analytics job | `internal/analytics/bunny`, `internal/authz`, `internal/cdn`, `internal/dao/mongodb`, `internal/email`, `internal/services`, `internal/routes` |
+| `cmd/media-cleanup` | Run one media expiry and cleanup pass locally | `internal/app`, `internal/dao/mongodb` |
+| `internal/app` | Composition root: DAO implementations, services, policy, CDN purger, object storage, routes, analytics and media jobs | `internal/analytics/bunny`, `internal/authz`, `internal/cdn`, `internal/dao/mongodb`, `internal/email`, `internal/services`, `internal/routes`, `internal/storage` |
 | `internal/authz` | Embedded route and feature-role policy: YAML loading, validation, permission lookup | `internal/entities`, stdlib, `gopkg.in/yaml.v3` |
 | `internal/routes` | chi setup, middleware wiring, domain subrouters, per-route `Allow` | `internal/controllers`, `internal/middleware`, `internal/authz`, `internal/httpx`, chi |
 | `internal/controllers` | HTTP parsing, status codes, request/response DTOs, response mapping | `net/http`, `context`, `internal/services`, `internal/middleware`, `internal/entities`, `internal/httpx`, `internal/validation` |
-| `internal/services` | Business rules, bcrypt, email verification, link and pixel analytics ingestion and reads, service input structs, narrow lookup interfaces | stdlib, `internal/analytics`, `internal/dao`, `internal/entities`, `internal/validation`, `golang.org/x/crypto/bcrypt`, `github.com/golang-jwt/jwt/v5` |
+| `internal/services` | Business rules, bcrypt, email verification, link and pixel analytics ingestion and reads, media uploads and cleanup, service input structs, narrow lookup interfaces | stdlib, `internal/analytics`, `internal/dao`, `internal/entities`, `internal/validation`, `golang.org/x/crypto/bcrypt`, `github.com/golang-jwt/jwt/v5` |
 | `internal/dao` | Per-domain persistence contracts and query/update structs | `internal/entities`, stdlib |
 | `internal/dao/mongodb` | MongoDB client lifecycle, stores, index creation, readiness ping | MongoDB driver, `internal/dao`, `internal/entities`, stdlib |
+| `internal/storage` | S3-compatible media object storage: presigned PUT, HEAD, version-aware deletion | AWS SDK v2, stdlib |
 | `internal/analytics` | Pure CDN log types, request keys, and link/pixel path parsing | stdlib |
 | `internal/analytics/bunny` | Bunny.net Logging API v2 HTTP client | stdlib, `internal/analytics` |
 | `internal/cdn` | Bunny.net cache purge HTTP client | stdlib |
@@ -76,8 +87,12 @@ Dependency rules:
 - `dao/mongodb` must not import `controllers`, `routes`, or `services`.
 - `email` implements the mailer interface consumed by `services`; it must not
   import `controllers`, `routes`, `services`, `dao`, or `entities`.
-- `cdn` implements the link purger consumed by `controllers`; it imports stdlib
-  only. `app` wires the purger from configuration.
+- `cdn` implements the link purger consumed by `controllers` and the media cache
+  purger consumed by `services`; it imports stdlib only. `app` wires the purger
+  from configuration.
+- `storage` implements the media object store consumed by `services`; it is the
+  only package that imports the AWS SDK. It must not import `controllers`,
+  `routes`, `services`, or `dao`.
 - `analytics` is pure: no HTTP, database, or AWS imports.
 - `analytics/bunny` implements `analytics.LogSource`; it must not import
   `services`, `controllers`, `routes`, or `dao`.
@@ -85,9 +100,10 @@ Dependency rules:
   must not import `analytics/bunny` or any HTTP package.
 - `httpx` and `validation` must not import feature packages.
 - `entities` imports stdlib only.
-- AWS-specific types must not leak past `lambdahttp`. MongoDB driver types stay
-  in `dao/mongodb`; integration tests may use the driver only to isolate and
-  drop test databases.
+- AWS Lambda event types must not leak past `lambdahttp`. AWS SDK S3 types stay
+  in `internal/storage`; MongoDB driver types stay in `dao/mongodb`.
+  Integration tests may use the MongoDB driver only to isolate and drop test
+  databases.
 - `internal/app` is the shared composition root. `main` and `cmd` wire only the
   MongoDB client and the application handler.
 
@@ -176,6 +192,22 @@ expenses
   spentAt      time
   createdAt    time
   updatedAt    time
+
+media
+  _id              ObjectID
+  orgId            string
+  userId           string
+  name             string
+  objectKey        string (unique)
+  contentType      string
+  size             int64
+  status           string (pending|ready|deleting)
+  expiresAt        time | null (absent means permanent)
+  uploadStartedAt  time
+  pendingSize      int64 | null (present during a replacement)
+  tags             []string (lowercase; includes the extension)
+  createdAt        time
+  updatedAt        time
 
 link_clicks_hourly
   _id        ObjectID
@@ -410,6 +442,71 @@ link:
   admin: [links.list, links.get, links.stats, links.create, links.update, links.delete]
 ```
 
+### Media
+
+Media bytes live in a private Backblaze B2 bucket and are served through a Bunny
+pull zone configured with B2 S3 authentication. The API stores metadata and
+issues a presigned PUT; file bytes never pass through Lambda.
+
+| Method | Path | Success | Notes |
+| --- | --- | --- | --- |
+| POST | `/orgs/{orgID}/media?orgId={orgID}` | 201 | `media.create`; creates a pending record and returns an upload target |
+| GET | `/orgs/{orgID}/media?orgId={orgID}` | 200 | `media.list`; `tags` any-match, paginated |
+| GET | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | 200 | `media.get` |
+| POST | `/orgs/{orgID}/media/{mediaID}/upload?orgId={orgID}` | 200 | `media.upload`; retry or replace the upload |
+| POST | `/orgs/{orgID}/media/{mediaID}/complete?orgId={orgID}` | 200 | `media.complete`; HEAD verify and publish |
+| PATCH | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | 200 | `media.update`; `name`, `tags`, `expiresAt` |
+| DELETE | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | 204 | `media.delete`; delete object versions and record |
+
+Create body:
+
+```json
+{
+  "name": "launch.mp4",
+  "contentType": "video/mp4",
+  "size": 10485760,
+  "expiresAt": "2026-12-31T23:59:59Z",
+  "tags": ["mp4", "video", "marketing"]
+}
+```
+
+The response contains the pending media and an `upload` object with the
+presigned `url`, method `PUT`, signed headers, and expiry. The client PUTs the
+raw file to B2 with those headers, then calls `complete`. Complete HEADs the
+object, verifies size and `LastModified`, and sets `status=ready` with the public
+Bunny `url`. It is idempotent. A missing object returns `409`; a confirmed size
+mismatch discards the current version and returns `400`.
+
+`POST .../upload` issues a new presigned PUT. On a `pending` record it retries
+the initial upload; on a `ready` record it starts a replacement. The current
+object and URL remain live until complete. The object key is stable, so the
+public URL does not change across replacements. The presigned URL signs
+`Content-Type` and `Content-Length`, so B2 rejects a mismatched body.
+
+Tags are lowercase, trimmed, deduplicated, sorted, capped at 20 items and 32
+bytes, and non-empty. The extension is expected to be one of the tags, but the
+server does not verify which tag is the extension. List filtering is any-match.
+
+`expiresAt` omitted or `null` means permanent. `PATCH {"expiresAt": null}` makes
+a temporary media permanent. The scheduled `MediaCleanupFunction` deletes
+`ready` media whose expiry passed, abandoned `pending` uploads older than 24
+hours, and records stuck in `deleting`. It deletes every B2 version and delete
+marker, purges the exact Bunny URL, and hard-deletes the record. B2 lifecycle
+rules should keep only the last object version.
+
+The `media` feature owns management:
+
+```yaml
+media:
+  viewer: [media.list, media.get]
+  editor: [media.list, media.get, media.create, media.upload, media.complete, media.update]
+  admin: [media.list, media.get, media.create, media.upload, media.complete, media.update, media.delete]
+```
+
+Media roles are explicit grants and are not part of the default member role map.
+The owner wildcard covers everything. Media is readable by anyone with the
+public URL; the URL is the sharing capability.
+
 ### Analytics pixels
 
 | Method | Path | Success | Notes |
@@ -620,13 +717,14 @@ validated at startup, and checked against the chi router by `test/routes`.
 
 - `MONGODB_URI` and `MONGODB_DATABASE` are required. Missing configuration fails
   at startup; this is a deployment error, not an Atlas outage.
-- `JWT_SECRET`, `PUBLIC_BASE_URL`, `EMAIL_FROM`, and `SMTP_ADDR` are also
-  required at startup. `PUBLIC_BASE_URL` is the UI origin used in verification
-  links and as the default CORS origin. `CORS_ALLOWED_ORIGINS` is optional and
-  overrides that origin list. `SMTP_USERNAME` and `SMTP_PASSWORD` are optional
-  and must be set together. `SHORT_BASE_URL` and `BUNNY_API_KEY` are optional
-  and must be set together; both empty disables custom short URLs and CDN
-  purging.
+- `JWT_SECRET`, `PUBLIC_BASE_URL`, `EMAIL_FROM`, `SMTP_ADDR`, `BUNNY_API_KEY`,
+  and the `MEDIA_S3_*` / `MEDIA_CDN_BASE_URL` settings are required at
+  startup. `PUBLIC_BASE_URL` is the UI origin used in verification links and as
+  the default CORS origin. `CORS_ALLOWED_ORIGINS` is optional and overrides
+  that origin list. `SMTP_USERNAME` and `SMTP_PASSWORD` are optional and must
+  be set together. `SHORT_BASE_URL` is optional and enables custom short URLs;
+  `BUNNY_PULL_ZONE_ID` enables the analytics job and requires
+  `SHORT_BASE_URL`.
 - The client is created once during process startup and reused. It is never
   created per request. `mongo.Connect` does not validate reachability, so
   startup does not depend on Atlas being available. An SRV connection string
@@ -669,6 +767,12 @@ credentials:  {tokenHash:1} unique
 expenses:     {orgId:1, spentAt:-1, _id:-1}
               {orgId:1, projectId:1, spentAt:-1, _id:-1}
               {orgId:1, tags:1}
+media:        {objectKey:1} unique
+              {orgId:1, createdAt:-1, _id:-1}
+              {orgId:1, tags:1}
+              {expiresAt:1, _id:1} partial (status=ready, expiresAt exists)
+              {createdAt:1, _id:1} partial (status=pending)
+              {_id:1} partial (status=deleting)
 link_clicks_hourly:
               {linkId:1, hourStart:1} unique
               {orgId:1, linkId:1, hourStart:1}
@@ -705,10 +809,11 @@ public internet.
 
 The connection string is supplied as the `MongoDBURI` CloudFormation parameter
 with `NoEcho: true` and injected as `MONGODB_URI`. The database name is supplied
-as `MongoDBDatabase` and injected as `MONGODB_DATABASE`. `JwtSecret` and the SMTP
-credentials use `NoEcho` parameters as well. Secrets Manager and the AWS
-Parameters and Secrets Lambda Extension are the intended next step; do not add
-a caching library that is pinned to AWS SDK v1.
+as `MongoDBDatabase` and injected as `MONGODB_DATABASE`. `JwtSecret`, the SMTP
+credentials, the media S3 keys, and the Bunny API key use `NoEcho` parameters as
+well. Secrets Manager and the AWS Parameters and Secrets Lambda Extension are
+the intended next step; do not add a caching library that is pinned to AWS SDK
+v1.
 
 ## Lambda Function URL
 
@@ -736,7 +841,9 @@ a caching library that is pinned to AWS SDK v1.
 - `AnalyticsFunction`: 300 second timeout, 512 MB, no Function URL. EventBridge
   invokes it via `cron(0/15 * * * ? *)` (UTC `:00`/`:15`/`:30`/`:45`) when
   `BunnyPullZoneId` is configured.
-- Build method: SAM `go1.x` (runs `go build` at the repository root; both
+- `MediaCleanupFunction`: 300 second timeout, 256 MB, no Function URL. EventBridge
+  invokes it via `rate(15 minutes)`.
+- Build method: SAM `go1.x` (runs `go build` at the repository root; all
   functions use the same `bootstrap` binary and `APP_MODE` selects the entrypoint)
 - Deployment: `sam deploy` using `samconfig.toml` (stack `picoservice`).
   `scripts/deploy.sh` / `make ship` wraps `sam build`, `sam deploy`, index
@@ -748,17 +855,18 @@ a caching library that is pinned to AWS SDK v1.
   script verifies required Lambda environment keys and the selected database
   without printing secret values.
 - Environment: `MONGODB_URI` and `MongoDBDatabase` (parameters),
-  `MONGODB_DATABASE`, `JWT_SECRET`, `PUBLIC_BASE_URL`, optional
-  `SHORT_BASE_URL` / `BUNNY_API_KEY` (set together), optional
-  `BUNNY_PULL_ZONE_ID` for the analytics function, optional
-  `CORS_ALLOWED_ORIGINS`, `EMAIL_FROM`, `SMTP_ADDR`, and optional
-  `SMTP_USERNAME` / `SMTP_PASSWORD`. The deploy script passes optional
+  `MONGODB_DATABASE`, `JWT_SECRET`, `PUBLIC_BASE_URL`, `BUNNY_API_KEY`,
+  `MEDIA_S3_ENDPOINT`, `MEDIA_S3_REGION`, `MEDIA_S3_BUCKET`,
+  `MEDIA_S3_KEY_ID`, `MEDIA_S3_APPLICATION_KEY`, `MEDIA_CDN_BASE_URL`,
+  optional `SHORT_BASE_URL`, optional `BUNNY_PULL_ZONE_ID` for the analytics
+  function, optional `CORS_ALLOWED_ORIGINS`, `EMAIL_FROM`, `SMTP_ADDR`, and
+  optional `SMTP_USERNAME` / `SMTP_PASSWORD`. The deploy script passes optional
   parameters explicitly, including empty values, so stale Lambda environment
   values cannot survive a deploy.
 - Local development: `cmd/server` on `PORT` (default `8080`). `make run`,
-  `make indexes`, `make test-integration`, and `make invoke` load the selected
-  application env file (`APP_ENV=dev` uses `dev.env`); `sample.env` is the
-  committed template.
+  `make analytics`, `make media-cleanup`, `make indexes`, `make test-integration`,
+  and `make invoke` load the selected application env file (`APP_ENV=dev` uses
+  `dev.env`); `sample.env` is the committed template.
 - Index creation: `make indexes` (loads the selected app env) or the deploy
   script after it loads the application env file; requires `MONGODB_URI` and
   `MONGODB_DATABASE`
@@ -794,8 +902,8 @@ immediately, and Bunny follows origin headers to cache the edge response for
 10 minutes. After create, update, disable/enable, and delete, the controller
 purges the exact URL through `internal/cdn` with `async=false`. Purge failures are logged and do
 not fail the mutation, so a failed purge can leave a stale redirect until the
-edge TTL expires. `SHORT_BASE_URL` and `BUNNY_API_KEY` are set together or not
-at all.
+edge TTL expires. `SHORT_BASE_URL` is optional; `BUNNY_API_KEY` is always
+required for media purging.
 
 The same pull zone exposes the Logging API and serves the public pixel at
 `https://link.uppixl.com/p/{key}`. When `BUNNY_PULL_ZONE_ID` is set,
@@ -803,6 +911,32 @@ The same pull zone exposes the Logging API and serves the public pixel at
 requests, and stores hourly aggregates. Pixel responses are `no-store` so Bunny
 does not cache them and every view is logged. Logging is never enabled on the
 API request path and the job never stores raw logs.
+
+### Presigned media uploads with B2 and Bunny
+
+Media uses a private Backblaze B2 bucket through its S3-compatible API. The
+bucket is not public; a Bunny pull zone with S3 authentication reads it and
+serves `MEDIA_CDN_BASE_URL/{objectKey}`. This keeps the bucket private while
+giving temporary and permanent media a cacheable public URL. Bunny returns the
+object's content type, so HTML, JS, images, and video are served as uploaded.
+
+The API cannot proxy files because the Function URL is buffered and limited to
+6 MB. It issues a presigned PUT that signs `Content-Type` and `Content-Length`;
+the browser uploads directly to B2. `complete` HEADs the object and verifies the
+size and modification time before marking it ready. Upload URLs expire after 15
+minutes; calling `POST .../upload` issues a fresh one.
+
+The object key is random and stable. Replacing a file overwrites the same key,
+keeps the media ID and public URL, and purges the CDN URL before committing the
+new metadata. B2 always versions objects, so `DeleteObject` only adds a hide
+marker; media deletion lists and deletes every version and delete marker. The
+cleanup job removes expired media, abandoned pending uploads, and failed
+deletions on a 15-minute schedule. A B2 lifecycle rule that keeps only the last
+version is the backstop for replaced versions.
+
+Media tags are lowercase and include the extension by convention. The server
+does not need the extension for storage because object keys are opaque and the
+content type is authoritative; the tag is used for filtering.
 
 ### chi instead of a full framework or stdlib-only routing
 
@@ -953,6 +1087,24 @@ A legacy document with no `type` is counted as debit through `$ifNull`.
   rate limit. Add those before exposing creation to untrusted users at scale.
 - **CDN purging is best-effort.** If Bunny is unreachable after an edit or
   disable, the stale redirect can live until the 10-minute edge TTL expires.
+- **Media URLs are public capabilities.** Anyone with the unguessable URL can
+  read the file. Uploaded HTML, SVG, and JavaScript execute on the media origin.
+  There is no per-file ACL, moderation, malware scan, upload rate limit, or
+  storage quota. Media also has no multipart or resumable upload; the cap is
+  1 GiB. Object keys are opaque and independent, so HTML bundles with relative
+  asset paths are not supported.
+- **Media expiry is job-driven.** Expiry can lag by up to 15 minutes plus retry
+  time. If Bunny purge fails after deletion, cached bytes can remain until the
+  edge TTL expires.
+- **Media replacement is client-completed.** A successful B2 overwrite that is
+  never completed can leave record metadata stale until the client retries or
+  replaces again. Concurrent replacements of the same item are unsupported.
+- **Media deletion can race a presigned upload.** A URL issued before deletion
+  remains valid for up to 15 minutes and can create an orphan object. A B2
+  lifecycle rule that keeps only the last version is required for replaced
+  versions.
+- **Media tags are a convention.** The server does not verify that one tag is a
+  valid file extension.
 - **Analytics depend on Bunny's 3-day log retention.** If the scheduled job is
   down for more than 3 days, those hours cannot be recovered. Counts are request
   counts, not unique visitors, and include bots, previews, and repeated pixel
@@ -974,8 +1126,8 @@ A legacy document with no `type` is counted as debit through `$ifNull`.
   is no migration or backfill command.
 - `JWT_SECRET` and SMTP credentials are CloudFormation parameters, not Secrets
   Manager values.
-- Tag-filtered project and expense lists use multikey tag indexes that do not
-  include the sort field. `explain` should confirm the plan before adding
+- Tag-filtered project, expense, and media lists use multikey tag indexes that
+  do not include the sort field. `explain` should confirm the plan before adding
   sort-aware compound indexes at larger data volumes.
 - `GET /expenses/summary` groups totals by project and currency. Callers must
   not add the rows together across currencies.
@@ -1015,7 +1167,9 @@ A legacy document with no `type` is counted as debit through `$ifNull`.
   thin. Controllers call services; services do not know about HTTP.
 - **Persistence or AWS calls:** define the contract in `internal/dao` and
   implement it in `internal/dao/mongodb` or another adapter. Do not call the
-  MongoDB driver or AWS SDKs from controllers.
+  MongoDB driver or AWS SDKs from controllers. S3-compatible object storage
+  belongs in `internal/storage`; services consume a narrow object-store
+  interface.
 - **Email:** implement the `services.Mailer` interface and wire it in
   `internal/app`. Keep message construction in `internal/email`; do not put
   SMTP calls in services or controllers.
@@ -1023,4 +1177,6 @@ A legacy document with no `type` is counted as debit through `$ifNull`.
   `make indexes`.
 - **New dependency:** justify it in the change description and prefer
   stdlib/chi/the official driver. `github.com/golang-jwt/jwt/v5` is approved for
-  email verification tokens.
+  email verification tokens. The AWS SDK v2 S3 client is approved for
+  `internal/storage` because it provides SigV4 presigning and version-aware
+  deletion for the B2-compatible media bucket.

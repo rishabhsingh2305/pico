@@ -51,4 +51,12 @@ var (
 	ErrLinkNotFound = errors.New("link not found")
 	// ErrSlugTaken is returned when a custom link alias is already in use.
 	ErrSlugTaken = errors.New("slug already in use")
+	// ErrMediaNotFound is returned when media does not exist in the caller's
+	// organization, is deleting, or is otherwise unavailable.
+	ErrMediaNotFound = errors.New("media not found")
+	// ErrMediaUploadIncomplete is returned when the uploaded object is missing,
+	// stale, or not yet visible.
+	ErrMediaUploadIncomplete = errors.New("upload not complete")
+	// ErrMediaStorage is returned when the object storage provider fails.
+	ErrMediaStorage = errors.New("media storage unavailable")
 )

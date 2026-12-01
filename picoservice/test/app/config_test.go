@@ -87,22 +87,12 @@ func TestConfigFromEnv(t *testing.T) {
 			smtpAddr:     "smtp.example.com:587",
 		},
 		{
-			name:         "short base without bunny key",
-			secret:       validSecret,
-			baseURL:      "https://api.example.com",
-			shortBaseURL: "https://link.uppixl.com",
-			from:         "noreply@example.com",
-			smtpAddr:     "smtp.example.com:587",
-			wantErr:      true,
-		},
-		{
 			name:        "bunny key without short base",
 			secret:      validSecret,
 			baseURL:     "https://api.example.com",
 			bunnyAPIKey: "bunny-key",
 			from:        "noreply@example.com",
 			smtpAddr:    "smtp.example.com:587",
-			wantErr:     true,
 		},
 		{
 			name:         "short base with path",
@@ -181,10 +171,15 @@ func TestConfigFromEnv(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			setMediaEnv(t)
 			t.Setenv("JWT_SECRET", tt.secret)
 			t.Setenv("PUBLIC_BASE_URL", tt.baseURL)
 			t.Setenv("SHORT_BASE_URL", tt.shortBaseURL)
-			t.Setenv("BUNNY_API_KEY", tt.bunnyAPIKey)
+			bunnyKey := tt.bunnyAPIKey
+			if bunnyKey == "" {
+				bunnyKey = "bunny-key"
+			}
+			t.Setenv("BUNNY_API_KEY", bunnyKey)
 			t.Setenv("CORS_ALLOWED_ORIGINS", tt.corsOrigins)
 			t.Setenv("EMAIL_FROM", tt.from)
 			t.Setenv("SMTP_ADDR", tt.smtpAddr)
@@ -210,8 +205,21 @@ func TestConfigFromEnv(t *testing.T) {
 			if !slices.Equal(cfg.CORSAllowedOrigins, tt.wantOrigins) {
 				t.Fatalf("expected CORS origins %v, got %v", tt.wantOrigins, cfg.CORSAllowedOrigins)
 			}
+			if got, want := cfg.Media.S3Bucket, "media-bucket"; got != want {
+				t.Fatalf("expected media bucket %q, got %q", want, got)
+			}
 		})
 	}
+}
+
+func setMediaEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("MEDIA_S3_ENDPOINT", "https://s3.us-west-004.backblazeb2.com")
+	t.Setenv("MEDIA_S3_REGION", "us-west-004")
+	t.Setenv("MEDIA_S3_BUCKET", "media-bucket")
+	t.Setenv("MEDIA_S3_KEY_ID", "media-key-id")
+	t.Setenv("MEDIA_S3_APPLICATION_KEY", "media-application-key")
+	t.Setenv("MEDIA_CDN_BASE_URL", "https://media.example.com")
 }
 
 func TestAllowedOriginsFallback(t *testing.T) {

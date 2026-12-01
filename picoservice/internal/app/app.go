@@ -15,6 +15,7 @@ import (
 	"picoservice/internal/email"
 	"picoservice/internal/routes"
 	"picoservice/internal/services"
+	"picoservice/internal/storage"
 )
 
 // New builds the application handler from the configured MongoDB client and
@@ -37,6 +38,7 @@ func New(logger *slog.Logger, db *mongodb.Client, cfg Config) (http.Handler, err
 	expenseStore := mongodb.NewExpenseStore(db)
 	linkStore := mongodb.NewLinkStore(db)
 	credentialStore := mongodb.NewCredentialStore(db)
+	mediaStore := mongodb.NewMediaStore(db)
 
 	tokens, err := services.NewVerificationTokens(cfg.JWTSecret)
 	if err != nil {
@@ -77,6 +79,23 @@ func New(logger *slog.Logger, db *mongodb.Client, cfg Config) (http.Handler, err
 	analyticsStatsReader := services.NewAnalyticsStatsReader(analyticsStore)
 	credentialService := services.NewCredentialService(credentialStore, orgStore, projectStore, expenseStore)
 
+	mediaObjects, err := storage.NewMediaStore(storage.Config{
+		Endpoint:        cfg.Media.S3Endpoint,
+		Region:          cfg.Media.S3Region,
+		Bucket:          cfg.Media.S3Bucket,
+		AccessKeyID:     cfg.Media.S3KeyID,
+		SecretAccessKey: cfg.Media.S3ApplicationKey,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("app: create media object store: %w", err)
+	}
+	purger, err := cdn.NewBunnyPurger(cdn.BunnyConfig{APIKey: cfg.Media.BunnyAPIKey})
+	if err != nil {
+		return nil, fmt.Errorf("app: create bunny purger: %w", err)
+	}
+	mediaDeleter := services.NewMediaDeleter(mediaStore, mediaObjects, purger, cfg.Media.CDNBaseURL)
+	mediaService := services.NewMediaService(mediaStore, mediaObjects, mediaDeleter, cfg.Media.CDNBaseURL)
+
 	deps := routes.Deps{
 		Logger:           logger,
 		Pinger:           db,
@@ -87,6 +106,7 @@ func New(logger *slog.Logger, db *mongodb.Client, cfg Config) (http.Handler, err
 		Projects:         projectService,
 		Expenses:         expenseService,
 		Links:            linkService,
+		Media:            mediaService,
 		LinkAnalytics:    linkStatsReader,
 		AnalyticsSources: analyticsSourceService,
 		AnalyticsStats:   analyticsStatsReader,
@@ -96,11 +116,7 @@ func New(logger *slog.Logger, db *mongodb.Client, cfg Config) (http.Handler, err
 		SecureCookies:    strings.HasPrefix(cfg.PublicBaseURL, "https://"),
 		AllowedOrigins:   cfg.AllowedOrigins(),
 	}
-	if cfg.BunnyAPIKey != "" {
-		purger, err := cdn.NewBunnyPurger(cdn.BunnyConfig{APIKey: cfg.BunnyAPIKey})
-		if err != nil {
-			return nil, fmt.Errorf("app: create bunny purger: %w", err)
-		}
+	if cfg.ShortBaseURL != "" {
 		deps.LinkPurger = purger
 	}
 

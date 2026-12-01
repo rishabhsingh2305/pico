@@ -38,7 +38,8 @@ them when the service grows.
 - Follow the dependency direction in `docs/architecture.md`.
 - AWS/Lambda types stay in `internal/lambdahttp`. MongoDB driver types stay in
   `internal/dao/mongodb`; controllers depend on small service interfaces, not
-  on the driver.
+  on the driver. AWS SDK S3 types stay in `internal/storage`; services consume a
+  narrow object-store interface.
 - Controllers are HTTP-only: no business logic, AWS SDK calls, or direct
   database access. HTTP request/response DTOs and response mapping live in
   `internal/controllers`.
@@ -50,6 +51,9 @@ them when the service grows.
   structs; `internal/dao/mongodb` contains the MongoDB implementations.
 - `internal/email` owns SMTP delivery and message construction. Services consume
   the `services.Mailer` interface; controllers never send email.
+- `internal/storage` owns the S3-compatible media object store: presigned
+  uploads, HEAD checks, and version-aware deletion. Services consume the
+  `services.MediaObjectStore` interface; controllers never touch AWS SDK types.
 - `internal/middleware` owns HTTP middleware: request ID propagation,
   structured request logging, panic recovery, JWT authentication, and
   declarative organization authorization. It defines a small access-token
@@ -122,8 +126,13 @@ them when the service grows.
   sums, with net computed as credit minus debit.
 - Expense amounts are positive; `type` carries debit/credit direction. Missing
   types default to debit on create, read, and aggregation.
-- Keep filter semantics explicit in the API contract and docs. Project tags use
-  any-match filtering; expense tags use all-match filtering.
+- Keep filter semantics explicit in the API contract and docs. Project and
+  media tags use any-match filtering; expense tags use all-match filtering.
+- Media bytes never pass through the API. Media endpoints issue presigned PUTs,
+  and `complete` verifies the object with a HEAD. Presigned URLs sign
+  `Content-Type` and `Content-Length`; never accept client-declared metadata as
+  proof that the bytes exist. Media expiry and deletion are job-driven; do not
+  treat a Mongo TTL index as object cleanup.
 - If a route must return a non-JSON body, set the correct `Content-Type`; the
   adapter base64 encodes binary bodies at the transport boundary.
 - CORS is configured only on the Function URL. No CORS middleware in the router.
@@ -178,6 +187,9 @@ them when the service grows.
 - Tag indexes are multikey. Verify with `explain("executionStats")` that a
   tag-filtered query does not fall back to a collection scan or an unnecessary
   blocking sort.
+- Media list and cleanup queries have dedicated indexes: org/time, org/tags,
+  ready-expiry, pending-created, and deleting partial indexes. Keep them aligned
+  with the cleanup job categories.
 - List queries return one page. Aggregate queries live on separate summary
   endpoints; do not compute totals in the list path. Do not use `$facet` to
   combine an unbounded summary with a page.
@@ -221,13 +233,17 @@ them when the service grows.
   collections in `MONGODB_TEST_DATABASE` before and after it runs.
 - Keep test helpers local until reused by multiple test files. Shared service
   doubles live in `test/fakes`.
+- Media object storage gets adapter tests for presigning, missing HEAD, and
+  version deletion, plus service tests for complete/replace/delete and cleanup
+  job tests for expired, pending, and deleting records.
 - `make check` is the required verification command.
 
 ## Dependencies and configuration
 
 - Stdlib first. chi, `aws-lambda-go`, `mongo-driver/v2`,
-  `golang.org/x/crypto` (bcrypt), and `github.com/golang-jwt/jwt/v5` (email
-  verification) are the approved dependencies.
+  `golang.org/x/crypto` (bcrypt), `github.com/golang-jwt/jwt/v5` (email
+  verification), and the AWS SDK v2 S3 client (media object storage) are the
+  approved dependencies.
 - Do not add archived or unmaintained packages. Verify maintenance status before
   adding one.
 - Pin versions in `go.mod` and run `go mod tidy`.
@@ -249,6 +265,8 @@ them when the service grows.
       by an index.
 - [ ] List handlers do not run unbounded aggregates, and clients do not issue
       one totals request per item.
+- [ ] Media changes preserve the direct-upload flow: presigned PUT, signed
+      content size/type, HEAD verification, and version-aware deletion.
 - [ ] `README.md` and `docs/architecture.md` are updated for contract changes.
 - [ ] No generated, secret, or unrelated files are included.
 

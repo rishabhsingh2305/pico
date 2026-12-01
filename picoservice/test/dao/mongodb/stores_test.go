@@ -19,7 +19,7 @@ import (
 var integrationCollections = []string{
 	"users", "orgs", "memberships", "projects", "expenses", "links",
 	"credentials", "link_clicks_hourly", "link_analytics_state",
-	"analytics_sources", "analytics_captures_hourly",
+	"analytics_sources", "analytics_captures_hourly", "media",
 }
 
 func TestStoresIntegration(t *testing.T) {
@@ -738,6 +738,70 @@ func TestStoresIntegration(t *testing.T) {
 	}
 	if _, err := expenseStore.FindByID(ctx, org.ID, expense.ID); !errors.Is(err, entities.ErrExpenseNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	mediaStore := mongodb.NewMediaStore(client)
+	expiry := now.Add(time.Hour)
+	pendingSize := int64(200)
+	media, err := mediaStore.Insert(ctx, entities.Media{
+		OrgID:           org.ID,
+		UserID:          user.ID,
+		Name:            "Launch",
+		ObjectKey:       "media/" + org.ID + "/key",
+		ContentType:     "video/mp4",
+		Size:            100,
+		Status:          entities.MediaStatusPending,
+		ExpiresAt:       &expiry,
+		UploadStartedAt: now,
+		Tags:            []string{"mp4", "video"},
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	})
+	if err != nil {
+		t.Fatalf("insert media: %v", err)
+	}
+	ready := entities.MediaStatusReady
+	updatedMedia, err := mediaStore.Update(ctx, org.ID, media.ID, dao.MediaUpdate{
+		Status:      &ready,
+		Size:        &media.Size,
+		ContentType: &media.ContentType,
+		PendingSize: &pendingSize,
+		UpdatedAt:   now.Add(time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("update media: %v", err)
+	}
+	if got, want := updatedMedia.Status, entities.MediaStatusReady; got != want {
+		t.Fatalf("expected status %q, got %q", want, got)
+	}
+	if got, want := updatedMedia.PendingSize, &pendingSize; got == nil || *got != *want {
+		t.Fatalf("expected pending size %d, got %v", *want, got)
+	}
+	list, err := mediaStore.List(ctx, dao.MediaFilter{OrgID: org.ID, Tags: []string{"mp4"}, Limit: 10})
+	if err != nil {
+		t.Fatalf("list media: %v", err)
+	}
+	if len(list) != 1 || list[0].ID != media.ID {
+		t.Fatalf("expected media %s, got %+v", media.ID, list)
+	}
+	if _, err := mediaStore.FindByID(ctx, "other-org", media.ID); !errors.Is(err, entities.ErrMediaNotFound) {
+		t.Fatalf("expected org-scoped not found, got %v", err)
+	}
+	if _, err := mediaStore.SetDeleting(ctx, org.ID, media.ID, now.Add(2*time.Minute)); err != nil {
+		t.Fatalf("set media deleting: %v", err)
+	}
+	deleting, err := mediaStore.ListDeleting(ctx, 10)
+	if err != nil {
+		t.Fatalf("list deleting media: %v", err)
+	}
+	if len(deleting) != 1 || deleting[0].ID != media.ID {
+		t.Fatalf("expected deleting media %s, got %+v", media.ID, deleting)
+	}
+	if err := mediaStore.Delete(ctx, media.ID); err != nil {
+		t.Fatalf("delete media: %v", err)
+	}
+	if _, err := mediaStore.FindByID(ctx, org.ID, media.ID); !errors.Is(err, entities.ErrMediaNotFound) {
+		t.Fatalf("expected deleted media to be hidden, got %v", err)
 	}
 }
 

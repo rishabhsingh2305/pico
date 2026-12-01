@@ -13,6 +13,7 @@ func orgRoutes(
 	members *controllers.MembershipController,
 	credentials *controllers.CredentialController,
 	links *controllers.LinkController,
+	media *controllers.MediaController,
 	linkAnalytics *controllers.LinkAnalyticsController,
 	analytics *controllers.AnalyticsController,
 	requireUser func(http.Handler) http.Handler,
@@ -30,6 +31,7 @@ func orgRoutes(
 		r.With(requireOrg).Patch("/", orgs.Update)
 		r.Mount("/members", membershipRoutes(members, requireOrg))
 		r.Mount("/links", linkRoutes(links, requireOrg))
+		r.Mount("/media", mediaRoutes(media, requireOrg))
 		r.Mount("/analytics", analyticsRoutes(analytics, linkAnalytics, requireOrg))
 
 		r.With(requireOrg).Post("/shares", credentials.Create)

@@ -3,8 +3,9 @@ Transform: AWS::Serverless-2016-10-31
 Description: >
   picoservice
 
-  A Go API Lambda behind a public Function URL, plus a scheduled link and pixel
-  analytics Lambda, both built from the same binary.
+  A Go API Lambda behind a public Function URL, a scheduled link and pixel
+  analytics Lambda, and a scheduled media cleanup Lambda, all built from the
+  same binary.
 
 Parameters:
   MongoDBURI:
@@ -26,16 +27,36 @@ Parameters:
   ShortBaseURL:
     Type: String
     Default: ""
-    Description: Public origin for short links, for example https://link.uppixl.com. Must be set with BunnyApiKey.
+    Description: Optional public origin for short links, for example https://link.uppixl.com.
   BunnyApiKey:
     Type: String
     NoEcho: true
     Default: ""
-    Description: Bunny.net API key used to purge cached short-link redirects and read analytics logs. Must be set with ShortBaseURL.
+    Description: Bunny.net API key used to purge cached short-link and media URLs and read analytics logs. Required for media.
   BunnyPullZoneId:
     Type: String
     Default: ""
     Description: Bunny pull zone ID used by the link and pixel analytics job. Leave empty to disable the scheduled job.
+  MediaS3Endpoint:
+    Type: String
+    Description: S3-compatible endpoint for the private media bucket, for example https://s3.us-west-004.backblazeb2.com.
+  MediaS3Region:
+    Type: String
+    Description: S3 region for the media bucket, for example us-west-004.
+  MediaS3Bucket:
+    Type: String
+    Description: Private Backblaze B2 bucket used for media objects.
+  MediaS3KeyId:
+    Type: String
+    NoEcho: true
+    Description: Backblaze application key ID used by the media API and cleanup job.
+  MediaS3ApplicationKey:
+    Type: String
+    NoEcho: true
+    Description: Backblaze application key used by the media API and cleanup job.
+  MediaCDNBaseURL:
+    Type: String
+    Description: Public Bunny CDN origin for media, for example https://media.example.com.
   CorsAllowedOrigins:
     Type: String
     Default: ""
@@ -87,6 +108,12 @@ Resources:
           PUBLIC_BASE_URL: !Ref PublicBaseURL
           SHORT_BASE_URL: !Ref ShortBaseURL
           BUNNY_API_KEY: !Ref BunnyApiKey
+          MEDIA_S3_ENDPOINT: !Ref MediaS3Endpoint
+          MEDIA_S3_REGION: !Ref MediaS3Region
+          MEDIA_S3_BUCKET: !Ref MediaS3Bucket
+          MEDIA_S3_KEY_ID: !Ref MediaS3KeyId
+          MEDIA_S3_APPLICATION_KEY: !Ref MediaS3ApplicationKey
+          MEDIA_CDN_BASE_URL: !Ref MediaCDNBaseURL
           CORS_ALLOWED_ORIGINS: !Ref CorsAllowedOrigins
           EMAIL_FROM: !Ref EmailFrom
           SMTP_ADDR: !Ref SmtpAddr
@@ -120,6 +147,33 @@ Resources:
           Properties:
             Schedule: cron(0/15 * * * ? *)
 
+  MediaCleanupFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: go1.x
+    Properties:
+      CodeUri: ./
+      Handler: bootstrap
+      Timeout: 300
+      MemorySize: 256
+      Environment:
+        Variables:
+          APP_MODE: media-cleanup
+          MONGODB_URI: !Ref MongoDBURI
+          MONGODB_DATABASE: !Ref MongoDBDatabase
+          MEDIA_S3_ENDPOINT: !Ref MediaS3Endpoint
+          MEDIA_S3_REGION: !Ref MediaS3Region
+          MEDIA_S3_BUCKET: !Ref MediaS3Bucket
+          MEDIA_S3_KEY_ID: !Ref MediaS3KeyId
+          MEDIA_S3_APPLICATION_KEY: !Ref MediaS3ApplicationKey
+          MEDIA_CDN_BASE_URL: !Ref MediaCDNBaseURL
+          BUNNY_API_KEY: !Ref BunnyApiKey
+      Events:
+        Schedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+
 Outputs:
   FunctionUrl:
     Description: Public Lambda Function URL
@@ -134,3 +188,6 @@ Outputs:
     Condition: AnalyticsEnabled
     Description: Scheduled link and pixel analytics Lambda ARN
     Value: !GetAtt AnalyticsFunction.Arn
+  MediaCleanupFunction:
+    Description: Scheduled media cleanup Lambda ARN
+    Value: !GetAtt MediaCleanupFunction.Arn

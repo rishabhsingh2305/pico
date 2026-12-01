@@ -15,6 +15,8 @@ const (
 	FeatureLink = "link"
 	// FeatureAnalytics covers pixel analytics sources and reads.
 	FeatureAnalytics = "analytics"
+	// FeatureMedia covers media metadata and object uploads.
+	FeatureMedia = "media"
 
 	// FeatureRoleViewer can read a feature.
 	FeatureRoleViewer = "viewer"
@@ -31,7 +33,7 @@ const (
 // ValidFeature reports whether feature is a known feature name.
 func ValidFeature(feature string) bool {
 	switch feature {
-	case FeatureOrg, FeatureMember, FeatureProject, FeatureExpense, FeatureLink, FeatureShare, FeatureAnalytics:
+	case FeatureOrg, FeatureMember, FeatureProject, FeatureExpense, FeatureLink, FeatureShare, FeatureAnalytics, FeatureMedia:
 		return true
 	default:
 		return false

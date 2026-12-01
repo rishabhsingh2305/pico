@@ -53,6 +53,7 @@ func TestAuthFlowWithFeatureRoles(t *testing.T) {
 		Projects:         fakeServices.Projects,
 		Expenses:         fakeServices.Expenses,
 		Links:            fakeServices.Links,
+		Media:            fakeServices.Media,
 		LinkAnalytics:    fakeServices.LinkAnalytics,
 		AnalyticsSources: fakeServices.AnalyticsSources,
 		AnalyticsStats:   fakeServices.AnalyticsStats,

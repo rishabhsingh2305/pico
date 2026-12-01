@@ -18,13 +18,14 @@ func TestLoad(t *testing.T) {
 		"analytics.admin", "analytics.editor", "analytics.viewer",
 		"expense.admin", "expense.editor", "expense.viewer",
 		"link.admin", "link.editor", "link.viewer",
+		"media.admin", "media.editor", "media.viewer",
 		"member.admin", "member.viewer",
 		"org.admin", "org.viewer",
 		"project.admin", "project.editor", "project.viewer",
 		"share.admin", "share.viewer",
 	}
 	assertStrings(t, policy.Roles(), wantRoles)
-	assertStrings(t, policy.Features(), []string{"analytics", "expense", "link", "member", "org", "project", "share"})
+	assertStrings(t, policy.Features(), []string{"analytics", "expense", "link", "media", "member", "org", "project", "share"})
 
 	tests := []struct {
 		method string

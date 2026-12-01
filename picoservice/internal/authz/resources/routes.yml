@@ -188,6 +188,36 @@ endpoints:
       path: /p/{key}
       scope: public
 
+  media:
+    list:
+      method: GET
+      path: /orgs/{orgID}/media
+      scope: org
+    create:
+      method: POST
+      path: /orgs/{orgID}/media
+      scope: org
+    get:
+      method: GET
+      path: /orgs/{orgID}/media/{mediaID}
+      scope: org
+    update:
+      method: PATCH
+      path: /orgs/{orgID}/media/{mediaID}
+      scope: org
+    delete:
+      method: DELETE
+      path: /orgs/{orgID}/media/{mediaID}
+      scope: org
+    upload:
+      method: POST
+      path: /orgs/{orgID}/media/{mediaID}/upload
+      scope: org
+    complete:
+      method: POST
+      path: /orgs/{orgID}/media/{mediaID}/complete
+      scope: org
+
   projects:
     list:
       method: GET

@@ -32,6 +32,7 @@ var featurePrefixes = map[string]string{
 	entities.FeatureLink:      "links",
 	entities.FeatureShare:     "shares",
 	entities.FeatureAnalytics: "analytics",
+	entities.FeatureMedia:     "media",
 }
 
 type routesDocument struct {

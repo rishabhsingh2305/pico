@@ -22,12 +22,13 @@ const (
 	smtpPasswordEnv       = "SMTP_PASSWORD"
 )
 
-// Config contains authentication, email delivery, and short-link settings.
+// Config contains authentication, email delivery, short-link, and media
+// settings.
 type Config struct {
 	JWTSecret          string
 	PublicBaseURL      string
 	ShortBaseURL       string
-	BunnyAPIKey        string
+	Media              MediaConfig
 	CORSAllowedOrigins []string
 	EmailFrom          string
 	SMTPAddr           string
@@ -35,10 +36,14 @@ type Config struct {
 	SMTPPassword       string
 }
 
-// ConfigFromEnv reads the authentication and email settings from the
+// ConfigFromEnv reads the authentication, email, and media settings from the
 // environment.
 func ConfigFromEnv() (Config, error) {
 	origins, err := parseCORSAllowedOrigins(os.Getenv(corsAllowedOriginsEnv))
+	if err != nil {
+		return Config{}, err
+	}
+	media, err := mediaConfigFromEnv()
 	if err != nil {
 		return Config{}, err
 	}
@@ -47,7 +52,7 @@ func ConfigFromEnv() (Config, error) {
 		JWTSecret:          strings.TrimSpace(os.Getenv(jwtSecretEnv)),
 		PublicBaseURL:      strings.TrimRight(strings.TrimSpace(os.Getenv(publicBaseURLEnv)), "/"),
 		ShortBaseURL:       strings.TrimRight(strings.TrimSpace(os.Getenv(shortBaseURLEnv)), "/"),
-		BunnyAPIKey:        strings.TrimSpace(os.Getenv(bunnyAPIKeyEnv)),
+		Media:              media,
 		CORSAllowedOrigins: origins,
 		EmailFrom:          strings.TrimSpace(os.Getenv(emailFromEnv)),
 		SMTPAddr:           strings.TrimSpace(os.Getenv(smtpAddrEnv)),
@@ -82,8 +87,8 @@ func (c Config) validate() error {
 			return err
 		}
 	}
-	if (c.ShortBaseURL == "") != (c.BunnyAPIKey == "") {
-		return fmt.Errorf("%s and %s must be set together", shortBaseURLEnv, bunnyAPIKeyEnv)
+	if err := c.Media.validate(); err != nil {
+		return err
 	}
 
 	for _, origin := range c.CORSAllowedOrigins {
