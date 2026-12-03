@@ -20,6 +20,7 @@ type MediaFilter struct {
 type MediaUpdate struct {
 	Name            *string
 	Tags            *[]string
+	Disposition     *entities.MediaDisposition
 	ExpiresAt       *time.Time
 	ClearExpiry     bool
 	UploadStartedAt *time.Time

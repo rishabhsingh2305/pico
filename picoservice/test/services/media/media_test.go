@@ -62,6 +62,9 @@ func (s *fakeMediaStore) Update(_ context.Context, orgID, id string, update dao.
 	if update.Tags != nil {
 		s.media.Tags = *update.Tags
 	}
+	if update.Disposition != nil {
+		s.media.Disposition = *update.Disposition
+	}
 	if update.Size != nil {
 		s.media.Size = *update.Size
 	}
@@ -117,28 +120,43 @@ func (s *fakeMediaStore) Delete(_ context.Context, id string) error {
 }
 
 type fakeObjects struct {
-	presignURL       string
-	presignHeaders   map[string]string
-	presignErr       error
-	presignKey       string
-	presignType      string
-	presignSize      int64
-	headSize         int64
-	headType         string
-	headLastModified time.Time
-	headFound        bool
-	headErr          error
-	headCalls        int
-	deleteAllCalls   int
-	deleteCurrent    int
-	deleteErr        error
+	presignURL         string
+	presignHeaders     map[string]string
+	presignErr         error
+	presignKey         string
+	presignType        string
+	presignSize        int64
+	presignDisposition string
+	copyCalls          int
+	copyKey            string
+	copyType           string
+	copyDisposition    string
+	copyErr            error
+	headSize           int64
+	headType           string
+	headLastModified   time.Time
+	headFound          bool
+	headErr            error
+	headCalls          int
+	deleteAllCalls     int
+	deleteCurrent      int
+	deleteErr          error
 }
 
-func (o *fakeObjects) PresignUpload(_ context.Context, objectKey, contentType string, size int64, _ time.Duration) (string, map[string]string, time.Time, error) {
+func (o *fakeObjects) PresignUpload(_ context.Context, objectKey, contentType string, size int64, _ time.Duration, contentDisposition string) (string, map[string]string, time.Time, error) {
 	o.presignKey = objectKey
 	o.presignType = contentType
 	o.presignSize = size
+	o.presignDisposition = contentDisposition
 	return o.presignURL, o.presignHeaders, time.Now().UTC().Add(time.Minute), o.presignErr
+}
+
+func (o *fakeObjects) CopyObjectMetadata(_ context.Context, objectKey, contentType, contentDisposition string) error {
+	o.copyCalls++
+	o.copyKey = objectKey
+	o.copyType = contentType
+	o.copyDisposition = contentDisposition
+	return o.copyErr
 }
 
 func (o *fakeObjects) Head(context.Context, string) (int64, string, time.Time, bool, error) {
@@ -208,8 +226,40 @@ func TestCreateNormalizesTagsAndPresigns(t *testing.T) {
 	if got, want := result.Upload.URL, "https://storage.example.com/upload"; got != want {
 		t.Fatalf("expected upload URL %q, got %q", want, got)
 	}
+	if got, want := result.Media.Disposition, entities.MediaDispositionAuto; got != want {
+		t.Fatalf("expected disposition %q, got %q", want, got)
+	}
+	if objects.presignDisposition != "" {
+		t.Fatalf("expected no Content-Disposition for auto, got %q", objects.presignDisposition)
+	}
 	if !result.Media.Permanent() {
 		t.Fatal("expected permanent media when expiresAt is omitted")
+	}
+}
+
+func TestCreateAttachmentPresignsContentDisposition(t *testing.T) {
+	store := &fakeMediaStore{}
+	objects := &fakeObjects{presignURL: "https://storage.example.com/upload"}
+	service := newMediaService(store, objects, &fakePurger{})
+
+	result, err := service.Create(context.Background(), services.CreateMediaInput{
+		OrgID:       "org-1",
+		UserID:      "user-1",
+		Name:        "folder/Quarterly Report.pdf",
+		ContentType: "application/pdf",
+		Size:        1024,
+		Tags:        []string{"pdf", "document"},
+		Disposition: entities.MediaDispositionAttachment,
+	})
+	if err != nil {
+		t.Fatalf("create media: %v", err)
+	}
+	if got, want := result.Media.Disposition, entities.MediaDispositionAttachment; got != want {
+		t.Fatalf("expected disposition %q, got %q", want, got)
+	}
+	want := `attachment; filename="Quarterly Report.pdf"; filename*=UTF-8''Quarterly%20Report.pdf`
+	if got := objects.presignDisposition; got != want {
+		t.Fatalf("expected Content-Disposition %q, got %q", want, got)
 	}
 }
 
@@ -495,6 +545,111 @@ func TestUpdateAndClearExpiry(t *testing.T) {
 	}
 	if !store.update.ClearExpiry {
 		t.Fatal("expected clear expiry update")
+	}
+}
+
+func TestUpdateDispositionCopiesObjectMetadata(t *testing.T) {
+	store := &fakeMediaStore{
+		found: true,
+		media: entities.Media{
+			ID:          "media-1",
+			OrgID:       "org-1",
+			Name:        "report.pdf",
+			ObjectKey:   "media/org-1/key",
+			ContentType: "application/pdf",
+			Status:      entities.MediaStatusReady,
+			Disposition: entities.MediaDispositionInline,
+		},
+	}
+	objects := &fakeObjects{}
+	purger := &fakePurger{}
+	service := newMediaService(store, objects, purger)
+
+	disposition := entities.MediaDispositionAttachment
+	updated, err := service.Update(context.Background(), services.UpdateMediaInput{
+		OrgID:       "org-1",
+		ID:          "media-1",
+		Disposition: &disposition,
+	})
+	if err != nil {
+		t.Fatalf("update disposition: %v", err)
+	}
+	if got, want := updated.Disposition, disposition; got != want {
+		t.Fatalf("expected disposition %q, got %q", want, got)
+	}
+	if objects.copyCalls != 1 {
+		t.Fatalf("expected one metadata copy, got %d", objects.copyCalls)
+	}
+	wantHeader := `attachment; filename="report.pdf"; filename*=UTF-8''report.pdf`
+	if got := objects.copyDisposition; got != wantHeader {
+		t.Fatalf("expected Content-Disposition %q, got %q", wantHeader, got)
+	}
+	if got, want := purger.calls, []string{"https://media.example.com/media/org-1/key"}; len(got) != 1 || got[0] != want[0] {
+		t.Fatalf("expected purge %v, got %v", want, got)
+	}
+
+	// Renaming an attachment updates the filename in the object header.
+	name := "renamed.pdf"
+	updated, err = service.Update(context.Background(), services.UpdateMediaInput{
+		OrgID: "org-1",
+		ID:    "media-1",
+		Name:  &name,
+	})
+	if err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if got, want := updated.Name, name; got != want {
+		t.Fatalf("expected name %q, got %q", want, got)
+	}
+	if objects.copyCalls != 2 {
+		t.Fatalf("expected rename to copy metadata, got %d copies", objects.copyCalls)
+	}
+	wantHeader = `attachment; filename="renamed.pdf"; filename*=UTF-8''renamed.pdf`
+	if got := objects.copyDisposition; got != wantHeader {
+		t.Fatalf("expected Content-Disposition %q, got %q", wantHeader, got)
+	}
+
+	// Tag-only updates do not rewrite object metadata.
+	tags := []string{"pdf", "renamed"}
+	if _, err := service.Update(context.Background(), services.UpdateMediaInput{
+		OrgID: "org-1",
+		ID:    "media-1",
+		Tags:  &tags,
+	}); err != nil {
+		t.Fatalf("update tags: %v", err)
+	}
+	if objects.copyCalls != 2 {
+		t.Fatalf("expected no metadata copy for tags, got %d", objects.copyCalls)
+	}
+}
+
+func TestUpdateDispositionStorageFailure(t *testing.T) {
+	store := &fakeMediaStore{
+		found: true,
+		media: entities.Media{
+			ID:          "media-1",
+			OrgID:       "org-1",
+			Name:        "report.pdf",
+			ObjectKey:   "media/org-1/key",
+			ContentType: "application/pdf",
+			Status:      entities.MediaStatusReady,
+			Disposition: entities.MediaDispositionInline,
+		},
+	}
+	objects := &fakeObjects{copyErr: errors.New("b2 down")}
+	service := newMediaService(store, objects, &fakePurger{})
+
+	disposition := entities.MediaDispositionAttachment
+	_, err := service.Update(context.Background(), services.UpdateMediaInput{
+		OrgID:       "org-1",
+		ID:          "media-1",
+		Disposition: &disposition,
+	})
+	if !errors.Is(err, entities.ErrMediaStorage) {
+		t.Fatalf("expected storage error, got %v", err)
+	}
+	if store.updateCalls != 0 {
+		t.Fatal("expected no metadata commit when object metadata update fails")
 	}
 }
 

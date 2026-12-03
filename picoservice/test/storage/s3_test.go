@@ -51,6 +51,64 @@ func TestNewMediaStoreValidation(t *testing.T) {
 	}
 }
 
+func TestCopyObjectMetadataReplacesResponseHeaders(t *testing.T) {
+	var received *http.Request
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		received = r.Clone(context.Background())
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `<CopyObjectResult><ETag>"etag"</ETag></CopyObjectResult>`)
+	}))
+	defer server.Close()
+
+	store, err := storage.NewMediaStore(storage.Config{
+		Endpoint:        server.URL,
+		Region:          "us-east-1",
+		Bucket:          "media-bucket",
+		AccessKeyID:     "key-id",
+		SecretAccessKey: "app-key",
+		HTTPClient:      server.Client(),
+	})
+	if err != nil {
+		t.Fatalf("create store: %v", err)
+	}
+
+	if err := store.CopyObjectMetadata(
+		context.Background(),
+		"media/org-1/key",
+		"application/pdf",
+		`attachment; filename="key"; filename*=UTF-8''key`,
+	); err != nil {
+		t.Fatalf("copy metadata: %v", err)
+	}
+	if received == nil {
+		t.Fatal("expected a request")
+	}
+	if got, want := received.Method, http.MethodPut; got != want {
+		t.Fatalf("expected method %q, got %q", want, got)
+	}
+	if got, want := received.Header.Get("X-Amz-Metadata-Directive"), "REPLACE"; got != want {
+		t.Fatalf("expected metadata directive %q, got %q", want, got)
+	}
+	if got, want := received.Header.Get("Content-Type"), "application/pdf"; got != want {
+		t.Fatalf("expected content type %q, got %q", want, got)
+	}
+	if got, want := received.Header.Get("Content-Disposition"), `attachment; filename="key"; filename*=UTF-8''key`; got != want {
+		t.Fatalf("expected content disposition %q, got %q", want, got)
+	}
+	if got := received.Header.Get("X-Amz-Copy-Source"); !strings.Contains(got, "media-bucket/media/org-1/key") {
+		t.Fatalf("unexpected copy source %q", got)
+	}
+
+	// Auto disposition removes the response header.
+	if err := store.CopyObjectMetadata(context.Background(), "media/org-1/key", "application/pdf", ""); err != nil {
+		t.Fatalf("clear metadata: %v", err)
+	}
+	if got := received.Header.Get("Content-Disposition"); got != "" {
+		t.Fatalf("expected no Content-Disposition, got %q", got)
+	}
+}
+
 func TestPresignUploadSignsSizeAndType(t *testing.T) {
 	store, err := storage.NewMediaStore(storage.Config{
 		Endpoint:        "https://s3.us-west-004.backblazeb2.com",
@@ -63,7 +121,14 @@ func TestPresignUploadSignsSizeAndType(t *testing.T) {
 		t.Fatalf("create store: %v", err)
 	}
 
-	rawURL, headers, expiresAt, err := store.PresignUpload(context.Background(), "media/org-1/key", "video/mp4", 1024, 15*time.Minute)
+	rawURL, headers, expiresAt, err := store.PresignUpload(
+		context.Background(),
+		"media/org-1/key",
+		"video/mp4",
+		1024,
+		15*time.Minute,
+		`attachment; filename="key"`,
+	)
 	if err != nil {
 		t.Fatalf("presign: %v", err)
 	}
@@ -78,7 +143,9 @@ func TestPresignUploadSignsSizeAndType(t *testing.T) {
 		t.Fatalf("expected path %q, got %q", want, got)
 	}
 	signed := parsed.Query().Get("X-Amz-SignedHeaders")
-	if !strings.Contains(signed, "content-type") || !strings.Contains(signed, "content-length") {
+	if !strings.Contains(signed, "content-type") ||
+		!strings.Contains(signed, "content-length") ||
+		!strings.Contains(signed, "content-disposition") {
 		t.Fatalf("expected signed content headers, got %q", signed)
 	}
 	if got, want := headers["Content-Type"], "video/mp4"; got != want {
@@ -86,6 +153,9 @@ func TestPresignUploadSignsSizeAndType(t *testing.T) {
 	}
 	if got, want := headers["Content-Length"], "1024"; got != want {
 		t.Fatalf("expected Content-Length header %q, got %q", want, got)
+	}
+	if got, want := headers["Content-Disposition"], `attachment; filename="key"`; got != want {
+		t.Fatalf("expected Content-Disposition header %q, got %q", want, got)
 	}
 	if expiresAt.Before(time.Now().UTC().Add(14 * time.Minute)) {
 		t.Fatalf("unexpected presign expiry: %v", expiresAt)

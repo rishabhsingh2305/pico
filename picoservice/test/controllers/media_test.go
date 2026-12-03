@@ -27,6 +27,9 @@ func TestMediaCreateReturnsUploadTarget(t *testing.T) {
 			if got, want := in.Tags, []string{"mp4", "video"}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 				t.Fatalf("expected tags %v, got %v", want, got)
 			}
+			if got, want := in.Disposition, entities.MediaDispositionAttachment; got != want {
+				t.Fatalf("expected disposition %q, got %q", want, got)
+			}
 			return services.MediaUploadResult{
 				Media: entities.Media{
 					ID:          "media-1",
@@ -36,6 +39,7 @@ func TestMediaCreateReturnsUploadTarget(t *testing.T) {
 					ContentType: in.ContentType,
 					Size:        in.Size,
 					Status:      entities.MediaStatusPending,
+					Disposition: in.Disposition,
 					Tags:        in.Tags,
 				},
 				Upload: services.MediaUploadTarget{
@@ -48,7 +52,7 @@ func TestMediaCreateReturnsUploadTarget(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/orgs/org-1/media?orgId=org-1", strings.NewReader(`{"name":"Launch","contentType":"video/mp4","size":1024,"tags":["mp4","video"]}`))
+	req := httptest.NewRequest(http.MethodPost, "/orgs/org-1/media?orgId=org-1", strings.NewReader(`{"name":"Launch","contentType":"video/mp4","size":1024,"tags":["mp4","video"],"disposition":"attachment"}`))
 	req = withIdentity(req, "org-1", "user-1")
 
 	controllers.NewMediaController(testLogger(), service).Create(rec, req)
@@ -78,6 +82,9 @@ func TestMediaCreateReturnsUploadTarget(t *testing.T) {
 	}
 	if got, want := body.Media["status"], "pending"; got != want {
 		t.Fatalf("expected status %q, got %v", want, got)
+	}
+	if got, want := body.Media["disposition"], "attachment"; got != want {
+		t.Fatalf("expected disposition %q, got %v", want, got)
 	}
 }
 
@@ -127,12 +134,15 @@ func TestMediaUpdateExpiryAndTags(t *testing.T) {
 			if !in.ClearExpiry {
 				t.Fatal("expected expiry to be cleared")
 			}
-			return entities.Media{ID: in.ID, OrgID: in.OrgID, Name: *in.Name, Status: entities.MediaStatusReady, Tags: *in.Tags}, nil
+			if in.Disposition == nil || *in.Disposition != entities.MediaDispositionInline {
+				t.Fatalf("expected disposition inline, got %v", in.Disposition)
+			}
+			return entities.Media{ID: in.ID, OrgID: in.OrgID, Name: *in.Name, Status: entities.MediaStatusReady, Disposition: *in.Disposition, Tags: *in.Tags}, nil
 		},
 	}
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPatch, "/orgs/org-1/media/media-1?orgId=org-1", strings.NewReader(`{"name":"Renamed","tags":["mp4"],"expiresAt":null}`))
+	req := httptest.NewRequest(http.MethodPatch, "/orgs/org-1/media/media-1?orgId=org-1", strings.NewReader(`{"name":"Renamed","tags":["mp4"],"disposition":"inline","expiresAt":null}`))
 	req = withIdentity(req, "org-1", "user-1")
 	req = withRouteParams(req, map[string]string{"mediaID": "media-1"})
 

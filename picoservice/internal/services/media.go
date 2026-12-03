@@ -19,6 +19,7 @@ type CreateMediaInput struct {
 	ContentType string
 	Size        int64
 	Tags        []string
+	Disposition entities.MediaDisposition
 	ExpiresAt   *time.Time
 }
 
@@ -37,6 +38,7 @@ type UpdateMediaInput struct {
 	ID          string
 	Name        *string
 	Tags        *[]string
+	Disposition *entities.MediaDisposition
 	ExpiresAt   *time.Time
 	ClearExpiry bool
 }
@@ -110,6 +112,10 @@ func (s *MediaService) Create(ctx context.Context, in CreateMediaInput) (MediaUp
 	if err != nil {
 		return MediaUploadResult{}, err
 	}
+	disposition, err := normalizeMediaDisposition(in.Disposition)
+	if err != nil {
+		return MediaUploadResult{}, err
+	}
 	expiresAt, err := normalizeMediaExpiry(in.ExpiresAt)
 	if err != nil {
 		return MediaUploadResult{}, err
@@ -122,7 +128,13 @@ func (s *MediaService) Create(ctx context.Context, in CreateMediaInput) (MediaUp
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 
-	upload, err := s.presign(ctx, objectKey, contentType, in.Size)
+	upload, err := s.presign(
+		ctx,
+		objectKey,
+		contentType,
+		in.Size,
+		mediaContentDisposition(disposition, name),
+	)
 	if err != nil {
 		return MediaUploadResult{}, fmt.Errorf("create media: %w", err)
 	}
@@ -136,6 +148,7 @@ func (s *MediaService) Create(ctx context.Context, in CreateMediaInput) (MediaUp
 		ContentType:     contentType,
 		Size:            in.Size,
 		Status:          entities.MediaStatusPending,
+		Disposition:     disposition,
 		ExpiresAt:       expiresAt,
 		UploadStartedAt: now,
 		Tags:            tags,
@@ -169,7 +182,13 @@ func (s *MediaService) StartUpload(ctx context.Context, in UploadMediaInput) (Me
 		return MediaUploadResult{}, fmt.Errorf("start media upload: %w", err)
 	}
 
-	upload, err := s.presign(ctx, media.ObjectKey, contentType, in.Size)
+	upload, err := s.presign(
+		ctx,
+		media.ObjectKey,
+		contentType,
+		in.Size,
+		mediaContentDisposition(media.Disposition, media.Name),
+	)
 	if err != nil {
 		return MediaUploadResult{}, fmt.Errorf("start media upload: %w", err)
 	}
@@ -307,9 +326,11 @@ func (s *MediaService) List(ctx context.Context, in ListMediaInput) (MediaList, 
 	return MediaList{Items: items, NextOffset: nextOffset}, nil
 }
 
-// Update applies optional metadata changes to media.
+// Update applies optional metadata changes to media. Changing the display name
+// or disposition of a ready file also rewrites the object's Content-Disposition
+// header without re-uploading the bytes.
 func (s *MediaService) Update(ctx context.Context, in UpdateMediaInput) (entities.Media, error) {
-	if in.Name == nil && in.Tags == nil && in.ExpiresAt == nil && !in.ClearExpiry {
+	if in.Name == nil && in.Tags == nil && in.Disposition == nil && in.ExpiresAt == nil && !in.ClearExpiry {
 		return entities.Media{}, &validation.Error{Field: "body", Message: "at least one field is required"}
 	}
 
@@ -328,6 +349,13 @@ func (s *MediaService) Update(ctx context.Context, in UpdateMediaInput) (entitie
 		}
 		update.Tags = &tags
 	}
+	if in.Disposition != nil {
+		disposition, err := normalizeMediaDisposition(*in.Disposition)
+		if err != nil {
+			return entities.Media{}, err
+		}
+		update.Disposition = &disposition
+	}
 	if in.ClearExpiry {
 		update.ClearExpiry = true
 	} else if in.ExpiresAt != nil {
@@ -338,8 +366,48 @@ func (s *MediaService) Update(ctx context.Context, in UpdateMediaInput) (entitie
 		update.ExpiresAt = expiresAt
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, mediaUpdateTimeout)
 	defer cancel()
+
+	current, err := s.store.FindByID(ctx, in.OrgID, in.ID)
+	if err != nil {
+		return entities.Media{}, fmt.Errorf("update media: %w", err)
+	}
+
+	effectiveName := current.Name
+	if update.Name != nil {
+		effectiveName = *update.Name
+	}
+	currentDisposition := current.Disposition
+	if currentDisposition == "" {
+		currentDisposition = entities.MediaDispositionAuto
+	}
+	effectiveDisposition := currentDisposition
+	if update.Disposition != nil {
+		effectiveDisposition = *update.Disposition
+	}
+
+	dispositionChanged := effectiveDisposition != currentDisposition
+	nameChanged := effectiveName != current.Name
+	headerNeedsUpdate := dispositionChanged ||
+		(nameChanged && effectiveDisposition != entities.MediaDispositionAuto)
+
+	if current.Status == entities.MediaStatusReady && headerNeedsUpdate {
+		contentDisposition := mediaContentDisposition(effectiveDisposition, effectiveName)
+		if err := s.objects.CopyObjectMetadata(
+			ctx,
+			current.ObjectKey,
+			current.ContentType,
+			contentDisposition,
+		); err != nil {
+			return entities.Media{}, fmt.Errorf("%w: update media metadata: %v", entities.ErrMediaStorage, err)
+		}
+		if s.purgerConfigured() {
+			if err := s.deleter.purger.Purge(ctx, mediaPublicURL(s.cdnBaseURL, current.ObjectKey)); err != nil {
+				return entities.Media{}, fmt.Errorf("%w: purge media cache: %v", entities.ErrMediaStorage, err)
+			}
+		}
+	}
 
 	updated, err := s.store.Update(ctx, in.OrgID, in.ID, update)
 	if err != nil {
@@ -366,8 +434,15 @@ func (s *MediaService) Delete(ctx context.Context, orgID, id string) error {
 	return nil
 }
 
-func (s *MediaService) presign(ctx context.Context, objectKey, contentType string, size int64) (MediaUploadTarget, error) {
-	url, headers, expiresAt, err := s.objects.PresignUpload(ctx, objectKey, contentType, size, mediaUploadURLTTL)
+func (s *MediaService) presign(ctx context.Context, objectKey, contentType string, size int64, contentDisposition string) (MediaUploadTarget, error) {
+	url, headers, expiresAt, err := s.objects.PresignUpload(
+		ctx,
+		objectKey,
+		contentType,
+		size,
+		mediaUploadURLTTL,
+		contentDisposition,
+	)
 	if err != nil {
 		return MediaUploadTarget{}, fmt.Errorf("presign media upload: %w", err)
 	}

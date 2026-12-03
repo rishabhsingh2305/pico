@@ -79,10 +79,10 @@ func NewMediaStore(cfg Config) (*MediaStore, error) {
 	}, nil
 }
 
-// PresignUpload returns a presigned PUT URL for one media object. Content type
-// and content length are signed, so the storage provider rejects a body or type
-// that differs from the intent.
-func (s *MediaStore) PresignUpload(ctx context.Context, objectKey, contentType string, size int64, ttl time.Duration) (string, map[string]string, time.Time, error) {
+// PresignUpload returns a presigned PUT URL for one media object. Content type,
+// content length, and the optional Content-Disposition are signed, so the
+// storage provider rejects a body that differs from the intent.
+func (s *MediaStore) PresignUpload(ctx context.Context, objectKey, contentType string, size int64, ttl time.Duration, contentDisposition string) (string, map[string]string, time.Time, error) {
 	if strings.TrimSpace(objectKey) == "" {
 		return "", nil, time.Time{}, fmt.Errorf("storage: object key is required")
 	}
@@ -96,12 +96,17 @@ func (s *MediaStore) PresignUpload(ctx context.Context, objectKey, contentType s
 		return "", nil, time.Time{}, fmt.Errorf("storage: presign ttl must be positive")
 	}
 
-	request, err := s.presigner.PresignPutObject(ctx, &s3.PutObjectInput{
+	input := &s3.PutObjectInput{
 		Bucket:        aws.String(s.bucket),
 		Key:           aws.String(objectKey),
 		ContentType:   aws.String(contentType),
 		ContentLength: aws.Int64(size),
-	}, s3.WithPresignExpires(ttl))
+	}
+	if strings.TrimSpace(contentDisposition) != "" {
+		input.ContentDisposition = aws.String(contentDisposition)
+	}
+
+	request, err := s.presigner.PresignPutObject(ctx, input, s3.WithPresignExpires(ttl))
 	if err != nil {
 		return "", nil, time.Time{}, fmt.Errorf("storage: presign upload: %w", err)
 	}
@@ -115,6 +120,34 @@ func (s *MediaStore) PresignUpload(ctx context.Context, objectKey, contentType s
 	}
 
 	return request.URL, headers, time.Now().UTC().Add(ttl), nil
+}
+
+// CopyObjectMetadata rewrites the object's response metadata without moving
+// bytes through the application. It is used to change Content-Disposition after
+// a file has already been uploaded.
+func (s *MediaStore) CopyObjectMetadata(ctx context.Context, objectKey, contentType, contentDisposition string) error {
+	if strings.TrimSpace(objectKey) == "" {
+		return fmt.Errorf("storage: object key is required")
+	}
+	if strings.TrimSpace(contentType) == "" {
+		return fmt.Errorf("storage: content type is required")
+	}
+
+	input := &s3.CopyObjectInput{
+		Bucket:            aws.String(s.bucket),
+		Key:               aws.String(objectKey),
+		CopySource:        aws.String(s.bucket + "/" + objectKey),
+		MetadataDirective: types.MetadataDirectiveReplace,
+		ContentType:       aws.String(contentType),
+	}
+	if strings.TrimSpace(contentDisposition) != "" {
+		input.ContentDisposition = aws.String(contentDisposition)
+	}
+
+	if _, err := s.client.CopyObject(ctx, input); err != nil {
+		return fmt.Errorf("storage: copy object metadata: %w", err)
+	}
+	return nil
 }
 
 // Head returns the current object metadata. A missing object is reported with

@@ -37,6 +37,7 @@ type mediaDocument struct {
 	ContentType     string        `bson:"contentType"`
 	Size            int64         `bson:"size"`
 	Status          string        `bson:"status"`
+	Disposition     string        `bson:"disposition,omitempty"`
 	ExpiresAt       *time.Time    `bson:"expiresAt,omitempty"`
 	UploadStartedAt time.Time     `bson:"uploadStartedAt"`
 	PendingSize     *int64        `bson:"pendingSize,omitempty"`
@@ -50,6 +51,10 @@ func (d mediaDocument) media() entities.Media {
 	if tags == nil {
 		tags = []string{}
 	}
+	disposition := entities.MediaDisposition(d.Disposition)
+	if disposition == "" {
+		disposition = entities.MediaDispositionAuto
+	}
 	return entities.Media{
 		ID:              d.ID.Hex(),
 		OrgID:           d.OrgID,
@@ -59,6 +64,7 @@ func (d mediaDocument) media() entities.Media {
 		ContentType:     d.ContentType,
 		Size:            d.Size,
 		Status:          entities.MediaStatus(d.Status),
+		Disposition:     disposition,
 		ExpiresAt:       d.ExpiresAt,
 		UploadStartedAt: d.UploadStartedAt,
 		PendingSize:     d.PendingSize,
@@ -74,6 +80,10 @@ func (s *MediaStore) Insert(ctx context.Context, media entities.Media) (entities
 	if tags == nil {
 		tags = []string{}
 	}
+	disposition := media.Disposition
+	if disposition == "" {
+		disposition = entities.MediaDispositionAuto
+	}
 
 	document := mediaDocument{
 		ID:              bson.NewObjectID(),
@@ -84,6 +94,7 @@ func (s *MediaStore) Insert(ctx context.Context, media entities.Media) (entities
 		ContentType:     media.ContentType,
 		Size:            media.Size,
 		Status:          string(media.Status),
+		Disposition:     string(disposition),
 		ExpiresAt:       media.ExpiresAt,
 		UploadStartedAt: media.UploadStartedAt,
 		PendingSize:     media.PendingSize,
@@ -171,6 +182,9 @@ func (s *MediaStore) Update(ctx context.Context, orgID, id string, update dao.Me
 	}
 	if update.Tags != nil {
 		set["tags"] = *update.Tags
+	}
+	if update.Disposition != nil {
+		set["disposition"] = string(*update.Disposition)
 	}
 	if update.ExpiresAt != nil {
 		set["expiresAt"] = *update.ExpiresAt

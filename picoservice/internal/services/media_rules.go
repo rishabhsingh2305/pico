@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"fmt"
 	"mime"
+	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"time"
 
+	"picoservice/internal/entities"
 	"picoservice/internal/validation"
 )
 
@@ -20,6 +23,7 @@ const (
 	mediaCleanupMax      = 500
 	mediaDeleteTimeout   = 8 * time.Second
 	mediaCompleteTimeout = 8 * time.Second
+	mediaUpdateTimeout   = 8 * time.Second
 	mediaUploadClockSkew = 5 * time.Second
 	mediaKeyRandomBytes  = 16
 )
@@ -101,6 +105,68 @@ func validateMediaSize(size int64) error {
 		return &validation.Error{Field: "size", Message: "size must be at most 1 GiB"}
 	}
 	return nil
+}
+
+func normalizeMediaDisposition(raw entities.MediaDisposition) (entities.MediaDisposition, error) {
+	switch strings.ToLower(strings.TrimSpace(string(raw))) {
+	case "", string(entities.MediaDispositionAuto):
+		return entities.MediaDispositionAuto, nil
+	case string(entities.MediaDispositionInline):
+		return entities.MediaDispositionInline, nil
+	case string(entities.MediaDispositionAttachment):
+		return entities.MediaDispositionAttachment, nil
+	default:
+		return "", &validation.Error{
+			Field:   "disposition",
+			Message: `disposition must be "auto", "inline", or "attachment"`,
+		}
+	}
+}
+
+// mediaContentDisposition builds the object's Content-Disposition header. Auto
+// leaves the header unset so browsers use the content type.
+func mediaContentDisposition(disposition entities.MediaDisposition, name string) string {
+	switch disposition {
+	case entities.MediaDispositionInline:
+		return "inline" + mediaFilenameParams(name)
+	case entities.MediaDispositionAttachment:
+		return "attachment" + mediaFilenameParams(name)
+	default:
+		return ""
+	}
+}
+
+func mediaFilenameParams(name string) string {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	if base == "" || base == "." || base == "/" {
+		base = "file"
+	}
+
+	fallback := asciiFilenameFallback(base)
+	encoded := url.PathEscape(base)
+	encoded = strings.NewReplacer(
+		"'", "%27",
+		"(", "%28",
+		")", "%29",
+		"*", "%2A",
+	).Replace(encoded)
+
+	return fmt.Sprintf(`; filename="%s"; filename*=UTF-8''%s`, fallback, encoded)
+}
+
+func asciiFilenameFallback(name string) string {
+	var builder strings.Builder
+	for _, r := range name {
+		if r == '"' || r == '\\' || r < 32 || r > 126 {
+			builder.WriteByte('_')
+			continue
+		}
+		builder.WriteRune(r)
+	}
+	if builder.Len() == 0 {
+		return "file"
+	}
+	return builder.String()
 }
 
 func normalizeMediaExpiry(expiresAt *time.Time) (*time.Time, error) {

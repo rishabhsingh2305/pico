@@ -1200,6 +1200,7 @@ export const API_SECTIONS: ApiSection[] = [
   "name": "launch.mp4",
   "contentType": "video/mp4",
   "size": 10485760,
+  "disposition": "inline",
   "expiresAt": "2026-12-31T23:59:59Z",
   "tags": ["mp4", "video", "marketing"]
 }`,
@@ -1216,6 +1217,7 @@ export const API_SECTIONS: ApiSection[] = [
     "contentType": "video/mp4",
     "size": 10485760,
     "status": "pending",
+    "disposition": "inline",
     "expiresAt": "2026-12-31T23:59:59Z",
     "permanent": false,
     "tags": ["marketing", "mp4", "video"],
@@ -1228,20 +1230,22 @@ export const API_SECTIONS: ApiSection[] = [
     "method": "PUT",
     "headers": {
       "Content-Type": "video/mp4",
-      "Content-Length": "10485760"
+      "Content-Length": "10485760",
+      "Content-Disposition": "inline; filename=\"launch.mp4\"; filename*=UTF-8''launch.mp4"
     },
     "expiresAt": "..."
   }
 }`,
         },
         errors: [
-          "400 — invalid name, content type, size, tags, or expiry",
+          "400 — invalid name, content type, size, tags, disposition, or expiry",
           "403 — missing media.create",
         ],
         notes: [
           "Tags are lowercase, non-empty, and capped at 20 items of 32 bytes. Include the file extension as one tag.",
+          "disposition is auto, inline, or attachment. inline displays the file and attachment downloads it.",
           "expiresAt omitted or null means permanent. Maximum upload size is 1 GiB.",
-          "Content-Type and Content-Length are signed; B2 rejects a body that differs.",
+          "Content-Type, Content-Length, and Content-Disposition are signed; B2 rejects a body that differs.",
         ],
       },
       {
@@ -1380,7 +1384,7 @@ export const API_SECTIONS: ApiSection[] = [
         path: "/orgs/{orgID}/media/{mediaID}?orgId=...",
         title: "Update media metadata",
         summary:
-          "Updates name, tags, or expiry. Requires media.update. expiresAt null makes the file permanent.",
+          "Updates name, tags, disposition, or expiry. Requires media.update. expiresAt null makes the file permanent.",
         access: "Org role",
         pathParams: [
           {
@@ -1395,15 +1399,19 @@ export const API_SECTIONS: ApiSection[] = [
           },
         ],
         queryParams: [orgIdParam],
-        requestBody: `{\n  "name": "New name",\n  "tags": ["mp4", "archive"],\n  "expiresAt": null\n}`,
+        requestBody: `{\n  "name": "New name",\n  "tags": ["mp4", "archive"],\n  "disposition": "attachment",\n  "expiresAt": null\n}`,
         response: {
           status: 200,
           description: "Updated media.",
         },
         errors: [
-          "400 — missing fields, empty tags, or a past expiry",
+          "400 — missing fields, empty tags, invalid disposition, or a past expiry",
           "403 — missing media.update",
           "404 — media not found",
+        ],
+        notes: [
+          "disposition is auto, inline, or attachment.",
+          "Changing disposition or name on a ready file rewrites the object's Content-Disposition header and purges the Bunny URL.",
         ],
       },
       {

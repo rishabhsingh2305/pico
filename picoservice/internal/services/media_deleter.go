@@ -12,7 +12,8 @@ import (
 // MediaObjectStore is the object storage behavior required by media services.
 // Implementations live outside the service layer so AWS types never leak here.
 type MediaObjectStore interface {
-	PresignUpload(ctx context.Context, objectKey, contentType string, size int64, ttl time.Duration) (url string, headers map[string]string, expiresAt time.Time, err error)
+	PresignUpload(ctx context.Context, objectKey, contentType string, size int64, ttl time.Duration, contentDisposition string) (url string, headers map[string]string, expiresAt time.Time, err error)
+	CopyObjectMetadata(ctx context.Context, objectKey, contentType, contentDisposition string) error
 	Head(ctx context.Context, objectKey string) (size int64, contentType string, lastModified time.Time, found bool, err error)
 	DeleteAllVersions(ctx context.Context, objectKey string) error
 	DeleteCurrentVersion(ctx context.Context, objectKey string) error

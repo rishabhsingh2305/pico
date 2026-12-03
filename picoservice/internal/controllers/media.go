@@ -63,6 +63,7 @@ func (c *MediaController) Create(w http.ResponseWriter, r *http.Request) {
 		ContentType: request.ContentType,
 		Size:        request.Size,
 		Tags:        request.Tags,
+		Disposition: entities.MediaDisposition(request.Disposition),
 		ExpiresAt:   request.ExpiresAt,
 	})
 	if err != nil {
@@ -183,11 +184,18 @@ func (c *MediaController) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var disposition *entities.MediaDisposition
+	if request.Disposition != nil {
+		value := entities.MediaDisposition(*request.Disposition)
+		disposition = &value
+	}
+
 	media, err := c.service.Update(r.Context(), services.UpdateMediaInput{
 		OrgID:       id.OrgID,
 		ID:          chi.URLParam(r, "mediaID"),
 		Name:        request.Name,
 		Tags:        request.Tags,
+		Disposition: disposition,
 		ExpiresAt:   expiresAt,
 		ClearExpiry: clearExpiry,
 	})
@@ -251,6 +259,7 @@ type createMediaRequest struct {
 	ContentType string     `json:"contentType"`
 	Size        int64      `json:"size"`
 	Tags        []string   `json:"tags"`
+	Disposition string     `json:"disposition"`
 	ExpiresAt   *time.Time `json:"expiresAt"`
 }
 
@@ -260,9 +269,10 @@ type uploadMediaRequest struct {
 }
 
 type updateMediaRequest struct {
-	Name      *string         `json:"name"`
-	Tags      *[]string       `json:"tags"`
-	ExpiresAt json.RawMessage `json:"expiresAt"`
+	Name        *string         `json:"name"`
+	Tags        *[]string       `json:"tags"`
+	Disposition *string         `json:"disposition"`
+	ExpiresAt   json.RawMessage `json:"expiresAt"`
 }
 
 type mediaResponse struct {
@@ -273,6 +283,7 @@ type mediaResponse struct {
 	ContentType string     `json:"contentType"`
 	Size        int64      `json:"size"`
 	Status      string     `json:"status"`
+	Disposition string     `json:"disposition"`
 	ExpiresAt   *time.Time `json:"expiresAt"`
 	Permanent   bool       `json:"permanent"`
 	Tags        []string   `json:"tags"`
@@ -303,6 +314,10 @@ func (c *MediaController) mediaResponse(media entities.Media) mediaResponse {
 	if tags == nil {
 		tags = []string{}
 	}
+	disposition := media.Disposition
+	if disposition == "" {
+		disposition = entities.MediaDispositionAuto
+	}
 	return mediaResponse{
 		ID:          media.ID,
 		OrgID:       media.OrgID,
@@ -311,6 +326,7 @@ func (c *MediaController) mediaResponse(media entities.Media) mediaResponse {
 		ContentType: media.ContentType,
 		Size:        media.Size,
 		Status:      string(media.Status),
+		Disposition: string(disposition),
 		ExpiresAt:   media.ExpiresAt,
 		Permanent:   media.Permanent(),
 		Tags:        tags,

@@ -262,7 +262,7 @@ issues presigned upload URLs; file bytes never pass through Lambda.
 | `GET` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.get` | Get one media record |
 | `POST` | `/orgs/{orgID}/media/{mediaID}/upload?orgId={orgID}` | `media.upload` | Retry or replace the upload |
 | `POST` | `/orgs/{orgID}/media/{mediaID}/complete?orgId={orgID}` | `media.complete` | Verify and publish the upload |
-| `PATCH` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.update` | Update `name`, `tags`, or `expiresAt` |
+| `PATCH` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.update` | Update `name`, `tags`, `disposition`, or `expiresAt` |
 | `DELETE` | `/orgs/{orgID}/media/{mediaID}?orgId={orgID}` | `media.delete` | Delete the object and record |
 
 Create body:
@@ -272,6 +272,7 @@ Create body:
   "name": "launch.mp4",
   "contentType": "video/mp4",
   "size": 10485760,
+  "disposition": "inline",
   "expiresAt": "2026-12-31T23:59:59Z",
   "tags": ["mp4", "video", "marketing"]
 }
@@ -287,7 +288,8 @@ Create returns the pending record and an upload target:
     "method": "PUT",
     "headers": {
       "Content-Type": "video/mp4",
-      "Content-Length": "10485760"
+      "Content-Length": "10485760",
+      "Content-Disposition": "inline; filename=\"launch.mp4\"; filename*=UTF-8''launch.mp4"
     },
     "expiresAt": "..."
   }
@@ -301,7 +303,7 @@ calls `POST .../complete`. Complete HEADs the object, checks the size and
 older than the upload intent, and `400` when the size does not match.
 
 The B2 bucket needs a CORS rule that allows `PUT` and the signed headers returned
-by the upload target (at minimum `content-type`) from the UI origins. The Bunny
+by the upload target (at minimum `content-type` and `content-disposition`) from the UI origins. The Bunny
 pull zone must use the bucket's S3 host as its origin, enable S3 authentication
 with a read-only application key, and block root path access. The API's B2
 application key needs read, write, list, and delete permissions. Configure a
@@ -312,8 +314,16 @@ If the UI fetches media bytes cross-origin (rather than using `<img>` or
 `POST .../upload` returns a new upload target. For `pending` media it retries
 the initial upload; for `ready` media it starts a replacement. The old file
 stays live until the replacement completes, and the object key and public URL
-stay the same. `Content-Type` and `Content-Length` are signed into the
-presigned URL, so B2 rejects a body or type that differs from the intent.
+stay the same. `Content-Type`, `Content-Length`, and the optional
+`Content-Disposition` are signed into the presigned URL, so B2 rejects a body
+or type that differs from the intent.
+
+`disposition` controls how the public URL opens: `inline` displays, `attachment`
+downloads, and `auto` leaves the header unset so the browser decides from the
+content type. The server stores this header on the B2 object. Changing
+`disposition` or `name` on a ready file rewrites the object metadata through a
+server-side S3 copy and purges the Bunny URL, without re-uploading bytes. The
+filename in `Content-Disposition` comes from `name`.
 
 `expiresAt` is an RFC 3339 timestamp. Omitted or `null` means permanent.
 `PATCH {"expiresAt": null}` makes a temporary file permanent. Expired media are
@@ -674,7 +684,7 @@ expenses
 
 media
   _id, orgId, userId, name, objectKey (unique), contentType, size,
-  status (pending|ready|deleting), expiresAt, uploadStartedAt,
+  status (pending|ready|deleting), disposition, expiresAt, uploadStartedAt,
   pendingSize, tags, createdAt, updatedAt
 ```
 
